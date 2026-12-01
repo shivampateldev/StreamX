@@ -1,0 +1,10 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+cdk.out/
+playwright-report/
+test-results/
+*.log
+.DS_Store

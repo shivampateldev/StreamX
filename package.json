@@ -1,0 +1,31 @@
+{
+  "name": "streamx",
+  "version": "1.0.0",
+  "private": true,
+  "description": "StreamX - Interactive Live Broadcasting Studio",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "backend",
+    "infrastructure/cdk"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/web",
+    "dev:mock-ws": "npm run dev:mock-ws --workspace=backend",
+    "build": "npm run build --workspace=packages/shared && npm run build --workspace=packages/validation && npm run build --workspace=packages/video-engine && npm run build --workspace=packages/aws-clients && npm run build --workspace=apps/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspace=apps/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "cdk:synth": "npm run synth --workspace=infrastructure/cdk"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.2.0",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@streamx/backend",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "dev:mock-ws": "node dist/websocket/mockServer.js"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.750.0",
+    "@aws-sdk/client-ivs": "^3.750.0",
+    "@aws-sdk/lib-dynamodb": "^3.750.0",
+    "@streamx/shared": "*",
+    "@streamx/validation": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
