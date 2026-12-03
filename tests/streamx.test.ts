@@ -85,6 +85,11 @@ describe('InMemoryPollRepository (Duplicate Vote Prevention & Closure)', () => {
     expect(first.success).toBe(true);
     expect(first.duplicate).toBe(false);
 
+    const invalid = repo.castVote('p1', 'user_invalid', 'unknown-option');
+    expect(invalid.success).toBe(false);
+    expect(invalid.duplicate).toBe(false);
+    expect(repo.castVote('p1', 'user_invalid', 'o1').success).toBe(true);
+
     const second = repo.castVote('p1', 'user_1', 'o2');
     expect(second.success).toBe(false);
     expect(second.duplicate).toBe(true);
@@ -99,6 +104,6 @@ describe('AWSTranscribeProvider Budget Guardrail', () => {
   it('blocks activation when disabled by default', async () => {
     const transcribe = new AWSTranscribeProvider();
     expect(transcribe.isEnabled).toBe(false);
-    await expect(transcribe.startTranscription()).rejects.toThrow('$20 AWS budget');
+    await expect(transcribe.startTranscription()).rejects.toThrow('not configured for this deployment');
   });
 });

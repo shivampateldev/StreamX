@@ -17,6 +17,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import type {
+  Broadcast,
   BroadcastStatus,
   Poll,
   SceneType,
@@ -28,14 +29,11 @@ import { validateCreatePoll } from '@streamx/validation';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/features/auth/AuthContext';
-import {
-  getBroadcast,
-  listPolls,
-  savePoll,
-  updateBroadcastStatus,
-} from '@/services/broadcastStore';
-import { ivsProvider, transcribeProvider } from '@/services/providers';
+import { ivsProvider, transcribeProvider, TRANSCRIBE_READY, WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
+import { isAwsMode, getBroadcastData, getHealthData, listPollsData, savePollData, updateBroadcastStatusData, createPollData, closePollData } from '@/services/productData';
+import { getStreamKeyRemote } from '@/services/apiClient';
+import { IVSPublisher } from '@/services/ivsPublisher';
 
 const SCENES: { id: SceneType; label: string }[] = [
   { id: 'camera', label: 'Camera Scene' },
@@ -47,11 +45,11 @@ const SCENES: { id: SceneType; label: string }[] = [
 
 export function StudioPage() {
   const { broadcastId = 'demo-live-01' } = useParams();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const { pushToast } = useToast();
 
-  const broadcast = getBroadcast(broadcastId);
-  const [status, setStatus] = useState<BroadcastStatus>(broadcast?.status ?? 'READY');
+  const [broadcast, setBroadcast] = useState<Broadcast | undefined>(undefined);
+  const [status, setStatus] = useState<BroadcastStatus>('READY');
   const [activeScene, setActiveScene] = useState<SceneType>('starting_soon');
   const [durationSec, setDurationSec] = useState(0);
 
@@ -66,22 +64,23 @@ export function StudioPage() {
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
 
   // Polls & Captions
-  const [polls, setPolls] = useState<Poll[]>(() => listPolls(broadcastId));
+  const [polls, setPolls] = useState<Poll[]>([]);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
   const [captions, setCaptions] = useState<TranscriptSegment[]>([]);
   const [health, setHealth] = useState<StreamHealth>({
     connectionState: 'DISCONNECTED',
+    viewerCount: null,
     broadcastState: status,
-    resolution: '1280x720',
-    frameRate: 30,
+    resolution: null,
+    frameRate: null,
     audioAvailable: false,
     playbackErrors: 0,
     reconnectionEvents: 0,
     interruptions: 0,
     lastUpdated: new Date().toISOString(),
-    provider: ivsProvider.providerName === 'aws' ? 'aws-ivs' : 'mock',
+    provider: isAwsMode ? 'aws-ivs' : 'mock',
   });
 
   // Refs for persistent compositor
@@ -92,6 +91,16 @@ export function StudioPage() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const realtimeRef = useRef<RealtimeClient | null>(null);
+  const publisherRef = useRef<IVSPublisher | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    getBroadcastData(broadcastId, token).then((item) => {
+      if (active && item) { setBroadcast(item); setStatus(item.status); }
+    }).catch((error: unknown) => { if (active) pushToast(error instanceof Error ? error.message : 'Unable to load this broadcast.', 'error'); });
+    listPollsData(broadcastId).then((items) => { if (active) setPolls(items); }).catch(() => {});
+    return () => { active = false; };
+  }, [broadcastId, token, pushToast]);
 
   // Initialize CanvasCompositor & RealtimeClient
   useEffect(() => {
@@ -110,7 +119,7 @@ export function StudioPage() {
     }
     compositor.start();
 
-    const rt = new RealtimeClient(broadcastId, import.meta.env.VITE_WS_URL);
+    const rt = new RealtimeClient(broadcastId, WS_URL, token);
     rt.connect();
     const unsub = rt.subscribe((msg) => {
       if (msg.type === 'POLL_UPDATED' || msg.type === 'POLL_CREATED' || msg.type === 'POLL_CLOSED') {
@@ -123,6 +132,7 @@ export function StudioPage() {
           }
           return [msg.payload, ...prev];
         });
+        savePollData(msg.payload);
       }
     });
     realtimeRef.current = rt;
@@ -130,13 +140,16 @@ export function StudioPage() {
     return () => {
       unsub();
       rt.disconnect();
+      publisherRef.current?.destroy();
+      publisherRef.current = null;
+      void transcribeProvider.stopTranscription();
       compositor.stop();
       audioAnalyzerRef.current?.detach();
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
-  }, [broadcastId, broadcast?.title]);
+  }, [broadcastId, token]);
 
   // Enumerate microphones
   useEffect(() => {
@@ -158,6 +171,15 @@ export function StudioPage() {
     const id = setInterval(() => setDurationSec((s) => s + 1), 1000);
     return () => clearInterval(id);
   }, [status]);
+
+  useEffect(() => {
+    if (!isAwsMode || status !== 'LIVE') return;
+    let active = true;
+    const refresh = () => getHealthData(broadcastId).then((value) => { if (active) setHealth(value); }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [broadcastId, status]);
 
   // Audio level polling
   useEffect(() => {
@@ -232,6 +254,8 @@ export function StudioPage() {
 
   const connectMic = async (deviceId?: string) => {
     try {
+      if (captionsEnabled) { await transcribeProvider.stopTranscription(); setCaptionsEnabled(false); }
+      audioAnalyzerRef.current?.detach();
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: deviceId ? { deviceId: { exact: deviceId } } : true,
@@ -241,6 +265,8 @@ export function StudioPage() {
       analyzer.attachStream(stream);
       analyzer.setVolume(volume);
       audioAnalyzerRef.current = analyzer;
+      stream.getAudioTracks().forEach((track) => { track.enabled = !micMuted; });
+      if (publisherRef.current) await publisherRef.current.setAudioStream(analyzer.getOutputStream());
       setHealth((h) => ({ ...h, audioAvailable: true }));
       pushToast('Microphone connected', 'success');
     } catch {
@@ -275,21 +301,34 @@ export function StudioPage() {
 
   const handleStartBroadcast = async () => {
     try {
-      const res = await ivsProvider.startBroadcast(broadcastId);
-      updateBroadcastStatus(broadcastId, res.status, user?.userId);
-      setStatus(res.status);
-      setHealth((h) => ({
-        ...h,
-        connectionState: 'CONNECTED',
-        broadcastState: res.status,
-        lastUpdated: new Date().toISOString(),
-      }));
-      realtimeRef.current?.send({
-        type: 'BROADCAST_STATUS',
-        payload: { broadcastId, status: res.status },
-      });
-      pushToast('Broadcast is now LIVE', 'success');
+      if (isAwsMode) {
+        if (!broadcast?.channelArn || !broadcast.ingestEndpoint) throw new Error('This broadcast has no Amazon IVS channel configured.');
+        const key = await getStreamKeyRemote(broadcastId, token);
+        const program = compositorRef.current?.start();
+        if (!program) throw new Error('The program preview is not ready.');
+        publisherRef.current?.destroy();
+        publisherRef.current = await IVSPublisher.create(broadcast.ingestEndpoint, program, audioAnalyzerRef.current, (state) => {
+          const mapped = state === 'connected' ? 'CONNECTED' : state === 'connecting' ? 'CONNECTING' : state === 'failed' ? 'ERROR' : state === 'disconnected' ? 'RECONNECTING' : 'DISCONNECTED';
+          setHealth((previous) => ({ ...previous, connectionState: mapped, lastUpdated: new Date().toISOString() }));
+        }, (message) => pushToast(message, 'error'));
+        await publisherRef.current.start(key.streamKey);
+        const saved = await updateBroadcastStatusData(broadcastId, 'LIVE', user?.userId, token);
+        setBroadcast(saved);
+        setStatus(saved.status);
+        setHealth((h) => ({ ...h, broadcastState: saved.status, audioAvailable: Boolean(audioAnalyzerRef.current), lastUpdated: new Date().toISOString() }));
+        pushToast('Broadcast is live on Amazon IVS.', 'success');
+      } else {
+        const res = await ivsProvider.startBroadcast(broadcastId);
+        const saved = await updateBroadcastStatusData(broadcastId, res.status, user?.userId, token);
+        if (saved) setBroadcast(saved);
+        setStatus(res.status);
+        setHealth((h) => ({ ...h, connectionState: 'DISCONNECTED', broadcastState: res.status, lastUpdated: new Date().toISOString() }));
+        pushToast('Local preview state only; no video is being transmitted.', 'info');
+      }
+      if (!isAwsMode) realtimeRef.current?.send({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: 'LIVE' } });
     } catch (err) {
+      publisherRef.current?.destroy();
+      publisherRef.current = null;
       pushToast(err instanceof Error ? err.message : 'Failed to start broadcast', 'error');
     }
   };
@@ -297,8 +336,12 @@ export function StudioPage() {
   const handleEndBroadcast = async () => {
     setConfirmEndOpen(false);
     try {
-      const res = await ivsProvider.stopBroadcast(broadcastId);
-      updateBroadcastStatus(broadcastId, res.status, user?.userId);
+      await transcribeProvider.stopTranscription();
+      setCaptionsEnabled(false);
+      if (isAwsMode) publisherRef.current?.stop();
+      const res = isAwsMode ? { status: 'ENDED' as const } : await ivsProvider.stopBroadcast(broadcastId);
+      const saved = await updateBroadcastStatusData(broadcastId, res.status, user?.userId, token);
+      if (saved) setBroadcast(saved);
       setStatus(res.status);
       setHealth((h) => ({
         ...h,
@@ -306,7 +349,7 @@ export function StudioPage() {
         broadcastState: res.status,
         lastUpdated: new Date().toISOString(),
       }));
-      realtimeRef.current?.send({
+      if (!isAwsMode) realtimeRef.current?.send({
         type: 'BROADCAST_STATUS',
         payload: { broadcastId, status: res.status },
       });
@@ -316,7 +359,7 @@ export function StudioPage() {
     }
   };
 
-  const handleCreatePoll = (e: React.FormEvent) => {
+  const handleCreatePoll = async (e: React.FormEvent) => {
     e.preventDefault();
     const validation = validateCreatePoll({
       broadcastId,
@@ -340,24 +383,25 @@ export function StudioPage() {
       createdAt: new Date().toISOString(),
       totalVotes: 0,
     };
-    savePoll(poll);
-    setPolls((prev) => [poll, ...prev]);
-    realtimeRef.current?.send({ type: 'POLL_CREATED', payload: poll });
-    setPollQuestion('');
-    setPollOptions(['', '']);
-    pushToast('Poll published to viewers', 'success');
+    try {
+      const saved = await createPollData(poll, token);
+      savePollData(saved);
+      setPolls((prev) => [saved, ...prev]);
+      if (!isAwsMode) realtimeRef.current?.send({ type: 'POLL_CREATED', payload: saved });
+      setPollQuestion('');
+      setPollOptions(['', '']);
+      pushToast('Poll published to viewers', 'success');
+    } catch (error) { pushToast(error instanceof Error ? error.message : 'Could not publish the poll.', 'error'); }
   };
 
-  const handleClosePoll = (poll: Poll) => {
-    const closed: Poll = {
-      ...poll,
-      status: 'CLOSED',
-      closedAt: new Date().toISOString(),
-    };
-    savePoll(closed);
-    setPolls((prev) => prev.map((p) => (p.pollId === poll.pollId ? closed : p)));
-    realtimeRef.current?.send({ type: 'POLL_CLOSED', payload: closed });
-    pushToast('Poll closed', 'info');
+  const handleClosePoll = async (poll: Poll) => {
+    try {
+      const closed = await closePollData(poll, token);
+      savePollData(closed);
+      setPolls((prev) => prev.map((p) => (p.pollId === poll.pollId ? closed : p)));
+      if (!isAwsMode) realtimeRef.current?.send({ type: 'POLL_CLOSED', payload: closed });
+      pushToast('Poll closed', 'info');
+    } catch (error) { pushToast(error instanceof Error ? error.message : 'Could not close the poll.', 'error'); }
   };
 
   const toggleCaptions = async () => {
@@ -367,12 +411,14 @@ export function StudioPage() {
       return;
     }
     try {
+      if (isAwsMode && micMuted) throw new Error('Unmute the microphone before enabling live captions.');
+      if (isAwsMode && !audioAnalyzerRef.current?.getOutputStream().getAudioTracks().length) throw new Error('Connect a microphone before enabling live captions.');
       await transcribeProvider.startTranscription(broadcastId, 'en-US', (seg) => {
         setCaptions((prev) => [...prev.slice(-4), seg]);
         realtimeRef.current?.send({ type: 'TRANSCRIPT', payload: seg });
-      });
+      }, audioAnalyzerRef.current?.getOutputStream(), (message) => pushToast(message, 'error'));
       setCaptionsEnabled(true);
-      pushToast('Live captions started (Mock Provider)', 'info');
+      pushToast(transcribeProvider.providerName === 'mock' ? 'Demo captions started locally.' : 'Amazon Transcribe captions started.', 'info');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Transcribe unavailable', 'error');
     }
@@ -388,7 +434,7 @@ export function StudioPage() {
 
   return (
     <AppLayout>
-      <div className="max-w-[1600px] mx-auto px-4 py-4 grid grid-cols-1 xl:grid-cols-12 gap-4">
+      <div className="studio-workspace max-w-[1600px] mx-auto px-4 py-5 grid grid-cols-1 xl:grid-cols-12 gap-4 lg:gap-5">
         {/* Left/Center: Program Monitor + Scenes + Sources */}
         <div className="xl:col-span-8 flex flex-col gap-4">
           {/* Top Studio Bar */}
@@ -546,11 +592,16 @@ export function StudioPage() {
                     Audio Mixer
                   </span>
                   <button
-                    onClick={() => setMicMuted((m) => !m)}
+                  onClick={() => {
+                    const next = !micMuted;
+                    micStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = !next; });
+                    setMicMuted(next);
+                  }}
                     className={`p-1.5 rounded-md ${
                       micMuted ? 'bg-rose-500/20 text-rose-400' : 'bg-slate-800 text-slate-200'
                     }`}
-                    title={micMuted ? 'Unmute' : 'Mute'}
+                    title={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                    aria-label={micMuted ? 'Unmute microphone' : 'Mute microphone'}
                   >
                     {micMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
                   </button>
@@ -583,7 +634,7 @@ export function StudioPage() {
               <div>
                 <div className="h-2 w-full rounded-full bg-slate-800 overflow-hidden mb-2">
                   <div
-                    className="h-full bg-gradient-to-r from-emerald-500 via-amber-400 to-rose-500 transition-all duration-75"
+                    className="h-full bg-[#879778] transition-all duration-75"
                     style={{ width: `${audioLevel}%` }}
                   />
                 </div>
@@ -637,16 +688,17 @@ export function StudioPage() {
               <div>
                 <div className="text-xs font-semibold text-white">Live Subtitles</div>
                 <div className="text-[11px] text-slate-400">
-                  {transcribeProvider.providerName === 'mock' ? 'Local Mock Provider' : 'AWS Transcribe'}
+                  {transcribeProvider.providerName === 'mock' ? 'Local demo captions' : TRANSCRIBE_READY ? 'Amazon Transcribe' : 'Unavailable in this deployment'}
                 </div>
               </div>
             </div>
             <button
               onClick={toggleCaptions}
+              disabled={transcribeProvider.providerName === 'aws' && !TRANSCRIBE_READY}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                 captionsEnabled
                   ? 'bg-blue-600 text-white'
-                  : 'border border-slate-700 text-slate-300 hover:bg-slate-800'
+                  : 'border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-45 disabled:cursor-not-allowed'
               }`}
             >
               {captionsEnabled ? 'Disable' : 'Enable'}

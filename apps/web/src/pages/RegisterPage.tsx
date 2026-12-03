@@ -3,7 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Radio } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import type { UserRole } from '@streamx/shared';
+import { cognitoEnabled } from '@/services/authTokens';
 
 export function RegisterPage() {
   const [name, setName] = useState('');
@@ -22,11 +24,12 @@ export function RegisterPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#07090e] flex items-center justify-center px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0e131d] p-8 shadow-2xl">
+    <div className="min-h-screen bg-[#07090e] flex items-center justify-center px-4 relative">
+      <div className="absolute top-5 right-5"><ThemeToggle /></div>
+      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0e131d] p-8 shadow-xl">
         <div className="flex items-center gap-2.5 mb-6">
-          <div className="h-9 w-9 rounded-lg bg-gradient-to-br from-blue-500 to-violet-600 flex items-center justify-center">
-            <Radio className="h-5 w-5 text-white" />
+          <div className="h-9 w-9 rounded-xl bg-[#e8ebe3] flex items-center justify-center">
+            <Radio className="h-5 w-5 text-[#59694f]" />
           </div>
           <div>
             <h1 className="text-xl font-bold text-white">Create StreamX Account</h1>
@@ -34,7 +37,7 @@ export function RegisterPage() {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        {cognitoEnabled ? <div className="space-y-4"><p className="text-sm text-slate-400">Create your account through StreamX’s secure account sign-up.</p><button type="button" onClick={() => { void register('', '', '', 'broadcaster'); }} className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors">Create account</button></div> : <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
             <input
@@ -85,7 +88,7 @@ export function RegisterPage() {
           >
             Create Account
           </button>
-        </form>
+        </form>}
 
         <p className="mt-5 text-center text-xs text-slate-400">
           Already have an account?{' '}

@@ -102,6 +102,9 @@ export class InMemoryPollRepository {
     if (poll.status !== 'ACTIVE') {
       return { success: false, duplicate: false, message: 'Poll is closed' };
     }
+    if (!poll.options.some((option) => option.id === optionId)) {
+      return { success: false, duplicate: false, message: 'Invalid poll option' };
+    }
     const key = `${pollId}#${userId}`;
     if (this.votes.has(key)) {
       return { success: false, duplicate: true, message: 'Duplicate vote rejected' };

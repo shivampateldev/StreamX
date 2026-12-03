@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Plus,
@@ -6,8 +6,6 @@ import {
   Copy,
   BarChart3,
   Video,
-  Square,
-  Play,
   Image as ImageIcon,
 } from 'lucide-react';
 import type { Broadcast, BroadcastStatus } from '@streamx/shared';
@@ -15,11 +13,8 @@ import { validateCreateBroadcast } from '@streamx/validation';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
-import {
-  createBroadcast,
-  listBroadcasts,
-  updateBroadcastStatus,
-} from '@/services/broadcastStore';
+import { createBroadcastData, listBroadcastsData, isAwsMode } from '@/services/productData';
+import { uploadMediaRemote } from '@/services/apiClient';
 
 const STATUS_STYLES: Record<BroadcastStatus, string> = {
   DRAFT: 'bg-slate-800 text-slate-300 border-slate-700',
@@ -31,18 +26,32 @@ const STATUS_STYLES: Record<BroadcastStatus, string> = {
 };
 
 export function DashboardPage() {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const { pushToast } = useToast();
-  const [broadcasts, setBroadcasts] = useState<Broadcast[]>(() => listBroadcasts());
+  const [broadcasts, setBroadcasts] = useState<Broadcast[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [thumbnailUrl, setThumbnailUrl] = useState<string | undefined>();
   const [creating, setCreating] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
-  const handleThumbnailUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    listBroadcastsData(token).then((items) => { if (active) setBroadcasts(items); }).catch((error: unknown) => { if (active) setLoadError(error instanceof Error ? error.message : 'Could not load broadcasts.'); }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [token]);
+
+  const handleThumbnailUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (isAwsMode) {
+      try { setThumbnailUrl(await uploadMediaRemote(file, token)); }
+      catch (error) { pushToast(error instanceof Error ? error.message : 'Thumbnail upload failed.', 'error'); }
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => setThumbnailUrl(String(reader.result));
     reader.readAsDataURL(file);
@@ -57,31 +66,21 @@ export function DashboardPage() {
     }
     setCreating(true);
     try {
-      await createBroadcast({
+      const created = await createBroadcastData({
         hostId: user?.userId ?? 'usr_local',
         hostName: user?.name ?? 'Local Broadcaster',
         ...validation.data,
-      });
-      setBroadcasts(listBroadcasts());
+      }, token);
+      setBroadcasts((current) => [created, ...current.filter((item) => item.broadcastId !== created.broadcastId)]);
       setTitle('');
       setDescription('');
       setThumbnailUrl(undefined);
       setShowCreate(false);
-      pushToast('Broadcast created and IVS channel provisioned', 'success');
+      pushToast(isAwsMode ? 'Broadcast and Amazon IVS channel created.' : 'Local preview broadcast created; no IVS channel was provisioned.', 'success');
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Failed to create broadcast', 'error');
     } finally {
       setCreating(false);
-    }
-  };
-
-  const handleStatusChange = (id: string, nextStatus: BroadcastStatus) => {
-    try {
-      updateBroadcastStatus(id, nextStatus, user?.userId);
-      setBroadcasts(listBroadcasts());
-      pushToast(`Broadcast marked ${nextStatus}`, 'info');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Action forbidden', 'error');
     }
   };
 
@@ -94,11 +93,12 @@ export function DashboardPage() {
   return (
     <AppLayout>
       <div className="max-w-7xl mx-auto px-4 lg:px-6 py-8">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
           <div>
-            <h1 className="text-2xl font-bold text-white">Broadcaster Dashboard</h1>
-            <p className="text-sm text-slate-400 mt-1">
-              Manage your live broadcasts, studio sessions, and audience analytics.
+            <div className="text-xs uppercase tracking-[.16em] font-semibold text-stone-500 mb-2">Your workspace</div>
+            <h1 className="text-3xl font-semibold tracking-tight text-white">Good to see you{user?.name ? `, ${user.name}` : ''}.</h1>
+            <p className="text-sm text-slate-400 mt-2">
+              Pick up a broadcast or set up your next session.
             </p>
           </div>
           <button
@@ -110,6 +110,15 @@ export function DashboardPage() {
           </button>
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-8">
+          {[
+            { label: 'All broadcasts', value: loading ? '…' : broadcasts.length, note: 'In this workspace' },
+            { label: 'Live now', value: broadcasts.filter((b) => b.status === 'LIVE').length, note: 'Current sessions' },
+            { label: 'Ready to start', value: broadcasts.filter((b) => b.status === 'READY').length, note: 'Prepared sessions' },
+          ].map((stat) => <div key={stat.label} className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex items-center justify-between"><div><div className="text-xs text-slate-400">{stat.label}</div><div className="text-2xl font-semibold text-white mt-1 tabular-nums">{stat.value}</div><div className="text-[11px] text-slate-500 mt-1">{stat.note}</div></div><span className="w-9 h-9 rounded-xl bg-[#e9ede5] text-[#59694f] flex items-center justify-center"><Radio className="w-4 h-4" /></span></div>)}
+        </div>
+
+        {loadError && <div role="alert" className="mb-5 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{loadError}</div>}
         {showCreate && (
           <form
             onSubmit={handleCreate}
@@ -177,7 +186,7 @@ export function DashboardPage() {
           </form>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {loading ? <div className="rounded-xl border bg-white px-6 py-12 text-center text-sm text-stone-500" style={{ borderColor: 'var(--line)' }}>Loading broadcasts…</div> : broadcasts.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-700 bg-[#0e131d] px-6 py-16 text-center"><Radio className="w-8 h-8 mx-auto text-slate-500" /><h2 className="mt-4 font-semibold text-white">Your first broadcast starts here</h2><p className="mt-2 text-sm text-slate-400">Create a session to open the studio and prepare your sources.</p><button onClick={() => setShowCreate(true)} className="mt-5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white">Create a broadcast</button></div> : <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {broadcasts.map((bc) => (
             <div
               key={bc.broadcastId}
@@ -219,24 +228,6 @@ export function DashboardPage() {
                     Studio
                   </Link>
 
-                  {bc.status !== 'LIVE' ? (
-                    <button
-                      onClick={() => handleStatusChange(bc.broadcastId, 'LIVE')}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 hover:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-200"
-                    >
-                      <Play className="h-3 w-3 text-emerald-400" />
-                      Start
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => handleStatusChange(bc.broadcastId, 'ENDED')}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1.5 text-xs text-rose-300"
-                    >
-                      <Square className="h-3 w-3" />
-                      End
-                    </button>
-                  )}
-
                   <button
                     onClick={() => copyViewerLink(bc.broadcastId)}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-700 hover:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-300"
@@ -256,7 +247,7 @@ export function DashboardPage() {
               </div>
             </div>
           ))}
-        </div>
+        </div>}
       </div>
     </AppLayout>
   );

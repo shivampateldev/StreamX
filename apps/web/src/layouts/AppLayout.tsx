@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Radio, LayoutDashboard, Settings, Shield, LogOut, Video } from 'lucide-react';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import { useAuth } from '@/features/auth/AuthContext';
 import { APP_MODE, VIDEO_PROVIDER_MODE } from '@/services/providers';
 
@@ -16,14 +17,14 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   ];
 
   return (
-    <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col">
-      <header className="h-14 border-b border-slate-800/80 bg-[#0b0f17]/95 backdrop-blur sticky top-0 z-40 px-4 lg:px-6 flex items-center justify-between">
+    <div className="app-shell min-h-screen flex flex-col" style={{ background: 'var(--page)', color: 'var(--ink)' }}>
+      <header className="h-16 border-b sticky top-0 z-40 px-4 lg:px-8 flex items-center justify-between" style={{ background: 'var(--surface)', borderColor: 'var(--line)' }}>
         <div className="flex items-center gap-6">
           <Link to="/" className="flex items-center gap-2.5 font-semibold tracking-tight">
-            <span className="h-8 w-8 rounded-lg bg-gradient-to-br from-blue-500 to-violet-600 flex items-center justify-center shadow-lg shadow-blue-500/20">
-              <Radio className="h-4 w-4 text-white" />
+            <span className="h-9 w-9 rounded-xl bg-[#e8ebe3] flex items-center justify-center">
+              <Radio className="h-4 w-4 text-[#59694f]" />
             </span>
-            <span className="text-base font-bold text-white">StreamX</span>
+            <span className="text-base font-bold tracking-tight" style={{ color: 'var(--ink)' }}>stream<span className="font-normal" style={{ color: 'var(--muted)' }}>x</span></span>
           </Link>
 
           <nav className="hidden md:flex items-center gap-1">
@@ -36,8 +37,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   to={item.to}
                   className={`flex items-center gap-2 px-3 py-1.5 rounded-md text-sm transition-colors ${
                     active
-                      ? 'bg-slate-800/90 text-white'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+                      ? 'bg-stone-100 text-stone-900'
+                      : 'text-stone-500 hover:text-stone-900 hover:bg-stone-100'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
@@ -49,11 +50,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className="flex items-center gap-3">
+          <ThemeToggle />
           <span
             className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border ${
               VIDEO_PROVIDER_MODE === 'mock'
-                ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
             }`}
           >
             <span className="h-1.5 w-1.5 rounded-full bg-current" />
@@ -64,7 +66,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
             <div className="flex items-center gap-3">
               <Link
                 to="/studio/demo-live-01"
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-md bg-blue-600 hover:bg-blue-500 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-[#65745b] hover:bg-[#4f5f46] px-3.5 py-2 text-xs font-medium text-white transition-colors"
               >
                 <Video className="h-3.5 w-3.5" />
                 Open Studio
@@ -77,7 +79,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   logout();
                   navigate('/login');
                 }}
-                className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
+                className="p-2 rounded-lg text-stone-500 hover:text-stone-900 hover:bg-stone-100"
                 title="Sign out"
               >
                 <LogOut className="h-4 w-4" />
@@ -86,7 +88,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           ) : (
             <Link
               to="/login"
-              className="rounded-md bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-white"
+              className="rounded-lg border px-3.5 py-2 text-xs font-medium hover:opacity-75"
+              style={{ borderColor: 'var(--line)', color: 'var(--ink)' }}
             >
               Sign In
             </Link>

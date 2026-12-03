@@ -1,32 +1,29 @@
+import { Activity, AudioLines, CircleUserRound, Eye, Monitor, Radio, Settings2 } from 'lucide-react';
 import { AppLayout } from '@/layouts/AppLayout';
-import {
-  APP_MODE,
-  TRANSCRIBE_ENABLED,
-  VIDEO_PROVIDER_MODE,
-} from '@/services/providers';
+import { useAuth } from '@/features/auth/AuthContext';
+import { APP_MODE, TRANSCRIBE_READY, VIDEO_PROVIDER_MODE, transcribeProvider } from '@/services/providers';
+import { cognitoEnabled } from '@/services/authTokens';
+
+const Item = ({ label, value, detail }: { label: string; value: string; detail?: string }) => <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 py-4 border-b last:border-0" style={{ borderColor: 'var(--line)' }}><div><div className="text-sm font-medium">{label}</div>{detail && <div className="text-xs mt-1" style={{ color: 'var(--muted)' }}>{detail}</div>}</div><span className="text-xs font-medium rounded-full px-2.5 py-1 self-start sm:self-auto" style={{ background: 'var(--surface-muted)', color: 'var(--muted)' }}>{value}</span></div>;
 
 export function SettingsPage() {
-  return (
-    <AppLayout>
-      <div className="max-w-3xl mx-auto px-4 lg:px-6 py-8 space-y-6">
-        <h1 className="text-2xl font-bold text-white">Studio Settings</h1>
-        <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-6 space-y-4 text-sm">
-          <div className="flex justify-between py-2 border-b border-slate-800">
-            <span className="text-slate-400">Application Mode</span>
-            <span className="font-mono text-white">{APP_MODE}</span>
-          </div>
-          <div className="flex justify-between py-2 border-b border-slate-800">
-            <span className="text-slate-400">Video Provider</span>
-            <span className="font-mono text-white">{VIDEO_PROVIDER_MODE}</span>
-          </div>
-          <div className="flex justify-between py-2">
-            <span className="text-slate-400">Amazon Transcribe Streaming</span>
-            <span className="font-mono text-amber-300">
-              {TRANSCRIBE_ENABLED ? 'Enabled' : 'Disabled (Budget Guardrail)'}
-            </span>
-          </div>
+  const { user } = useAuth();
+  return <AppLayout>
+    <div className="max-w-5xl mx-auto px-4 lg:px-8 py-9">
+      <div className="mb-8"><div className="text-xs uppercase tracking-[.16em] font-semibold" style={{ color: '#6a785f' }}>Workspace preferences</div><h1 className="text-3xl font-semibold tracking-tight mt-2">Settings</h1><p className="text-sm mt-2" style={{ color: 'var(--muted)' }}>Review the options currently active for this StreamX workspace.</p></div>
+      <div className="grid lg:grid-cols-[220px_1fr] gap-7 items-start">
+        <nav className="rounded-xl border p-2 flex lg:flex-col gap-1 overflow-x-auto" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }} aria-label="Settings sections">
+          {[['General', Settings2], ['Stream', Radio], ['Audio & video', AudioLines], ['Viewers', Eye], ['Account', CircleUserRound]].map(([label, Icon]) => { const Glyph = Icon as typeof Settings2; return <a key={String(label)} href={`#${String(label).toLowerCase().replaceAll(' ', '-')}`} className="flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-xs whitespace-nowrap hover:bg-stone-100" style={{ color: 'var(--muted)' }}><Glyph className="w-4 h-4" />{String(label)}</a>; })}
+        </nav>
+        <div className="space-y-5">
+          <section id="general" className="rounded-xl border px-5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}><div className="flex items-center gap-2 pt-5 pb-2"><Monitor className="w-4 h-4" style={{ color: '#65745b' }} /><h2 className="font-semibold text-sm">General</h2></div><Item label="Application environment" value={APP_MODE} detail="Selected by the current app configuration." /><Item label="Appearance" value="Saved on this device" detail="Use the theme control in the top bar to switch between light and dark appearances." /></section>
+          <section id="stream" className="rounded-xl border px-5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}><div className="flex items-center gap-2 pt-5 pb-2"><Radio className="w-4 h-4" style={{ color: '#65745b' }} /><h2 className="font-semibold text-sm">Stream configuration</h2></div><Item label="Video provider" value={VIDEO_PROVIDER_MODE} detail={VIDEO_PROVIDER_MODE === 'mock' ? 'Local preview mode; no IVS broadcast is being published.' : 'Amazon IVS is configured for publishing and playback.'} /><Item label="Stream health" value={VIDEO_PROVIDER_MODE === 'aws' ? 'Amazon IVS' : 'Local preview'} detail="Current stream state and viewer count are shown when the provider reports them; unsupported fields are left unavailable." /></section>
+          <section id="audio-&-video" className="rounded-xl border px-5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}><div className="flex items-center gap-2 pt-5 pb-2"><AudioLines className="w-4 h-4" style={{ color: '#65745b' }} /><h2 className="font-semibold text-sm">Audio & video</h2></div><Item label="Microphone and camera" value="Browser permissions" detail="Devices are selected from the Studio controls." /><Item label="Live subtitles" value={transcribeProvider.providerName === 'mock' ? 'Local demo' : TRANSCRIBE_READY ? 'Enabled' : 'Unavailable'} detail={TRANSCRIBE_READY ? 'Amazon Transcribe is configured.' : transcribeProvider.providerName === 'mock' ? 'Local demo captions only.' : 'Enable transcription for this deployment to use Amazon Transcribe.'} /></section>
+          <section id="viewers" className="rounded-xl border px-5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}><div className="flex items-center gap-2 pt-5 pb-2"><Eye className="w-4 h-4" style={{ color: '#65745b' }} /><h2 className="font-semibold text-sm">Viewer permissions</h2></div><Item label="Viewer access" value="Viewer link" detail="Share a broadcast link from the dashboard or studio." /><Item label="Chat" value="Unavailable" detail="Live chat is not part of the current application architecture." /></section>
+          <section id="account" className="rounded-xl border px-5" style={{ borderColor: 'var(--line)', background: 'var(--surface)' }}><div className="flex items-center gap-2 pt-5 pb-2"><CircleUserRound className="w-4 h-4" style={{ color: '#65745b' }} /><h2 className="font-semibold text-sm">Account</h2></div><Item label="Signed in as" value={user?.name ?? 'Guest'} detail={user?.email ?? 'No account session is active.'} /><Item label="Authentication" value={cognitoEnabled ? 'Amazon Cognito' : 'Local preview'} detail={cognitoEnabled ? 'Account sign-in uses the configured Cognito hosted experience.' : 'Hosted account sign-in is enabled when Cognito is configured.'} /></section>
+          <p className="flex items-start gap-2 text-xs leading-5 px-1" style={{ color: 'var(--muted)' }}><Activity className="w-4 h-4 shrink-0 mt-0.5" />Some controls are environment-configured. Production settings will become editable when their backend services are connected.</p>
         </div>
       </div>
-    </AppLayout>
-  );
+    </div>
+  </AppLayout>;
 }

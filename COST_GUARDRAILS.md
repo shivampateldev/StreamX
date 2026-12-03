@@ -1,42 +1,22 @@
-# StreamX — AWS Cost Guardrails ($20 Budget)
+# StreamX Cost Guardrails
 
-## 1. Budget Allocation
-- **Total Planned Spend:** $20.00 (out of $60.00 available AWS credits; $40.00 contingency)
-  - Development & Testing: **$6.00**
-  - Event-Day Deployment: **$11.00**
-  - Backend, Database & Monitoring: **$3.00**
+## Budget behavior
 
-## 2. Estimated Cost per Broadcast Hour (us-east-1)
-- **Amazon IVS Low-Latency Video Input (Standard 720p/1080p):** ~$2.00 / hour
-- **Amazon IVS Video Output (Viewer Delivery):** ~$0.15 / viewer-hour (SD/720p)
+The CDK stack creates a $20 monthly AWS cost budget. Set `BUDGET_ALERT_EMAIL` before synthesis or deployment to receive actual-spend alerts at 25%, 50%, 80%, and 100%. Without that variable, the budget resource exists but sends no notifications.
 
-| Concurrent Viewers | 1-Hour Broadcast Est. | 2-Hour Event Est. |
-|--------------------|-----------------------|-------------------|
-| 10 viewers         | ~$3.50                | ~$7.00            |
-| 25 viewers         | ~$5.75                | ~$11.50           |
-| 50 viewers         | ~$9.50                | ~$19.00           |
-| 100 viewers        | ~$17.00               | ~$34.00 (Exceeds $11 event cap) |
+This budget is an alert only. It does not stop or throttle IVS streams, uploads, or other AWS resources. AWS Budgets uses billing data that can update at least daily, so it is not a real-time spending cap. Monitor actual usage in AWS Billing and end IVS broadcasts as soon as they finish.
 
-## 3. Amazon Transcribe Streaming (Disabled by Default)
-- **Rate:** $0.024 / minute (**$1.44 / hour**).
-- **Guardrail:** Disabled behind `VITE_ENABLE_TRANSCRIBE=false`. Uses `MockTranscribeProvider` locally.
+## Main variable costs
 
-## 4. Storage, Database & Transfer
-- **DynamoDB:** On-Demand (`PAY_PER_REQUEST`) — $0.00 idle cost.
-- **S3:** Thumbnails/assets only (~$0.023/GB-month). IVS recording is **disabled**.
-- **Cognito / API Gateway / Lambda:** Pay-per-use (~$0.00–$1.00 for MVP traffic).
+- **Amazon IVS:** low-latency streaming bills separately for video input duration and viewer output hours. Input pricing depends on channel type; output pricing depends on viewer delivery region, resolution, and accumulated viewer hours. Use the [Amazon IVS pricing page](https://aws.amazon.com/ivs/pricing/) or AWS Pricing Calculator with the event’s expected duration, channel type, viewer count, and viewer locations.
+- **Amazon Transcribe:** disabled by default. If `ENABLE_TRANSCRIBE=true` is set at deployment, authenticated users can stream microphone audio to Transcribe. Estimate it with the [Amazon Transcribe pricing page](https://aws.amazon.com/transcribe/pricing/) and include every broadcaster minute.
+- **Supporting services:** API Gateway, Lambda, DynamoDB on-demand, S3, CloudFront, CloudWatch, and Cognito are usage based. Storage and delivery can grow with uploaded media and recorded viewership.
 
-## 5. Monthly Fixed vs Variable Costs
-- **Fixed:** $0.00/month (no EC2, ECS, Fargate, RDS, or NAT Gateway).
-- **Variable:** Strictly proportional to active broadcast hours and viewer minutes.
+For an event estimate, calculate IVS input hours plus output hours per resolution and region, then add expected supporting-service use. The estimate is not a billing guarantee: AWS rates, taxes, credits, free-tier eligibility, and viewer geography vary.
 
-## 6. Unexpected Billing Sources & Mitigations
-- Leaving an IVS stream ingesting unattended → **Always click End Broadcast** and confirm.
-- Enabling IVS Recording or MediaConvert → **Disabled in CDK and Lambda**.
-- **AWS Budgets:** Configure a $15.00 warning alert and $19.00 critical alert in AWS Billing.
+## Deployment safeguards
 
-## 7. Resource Cleanup
-```bash
-cd infrastructure/cdk
-npx cdk destroy
-```
+- The stack uses DynamoDB on-demand billing, private S3 buckets, incomplete multipart upload cleanup, and a monthly budget resource.
+- IVS channels are created when a broadcaster creates a broadcast. They continue to incur input cost while sending video, even when no one is watching.
+- The Studio End Broadcast action stops the browser publisher and asks IVS to stop the stream.
+- Transcription is disabled by default; enabling it adds Transcribe access to the Cognito authenticated role and can increase spend for every active caption session.

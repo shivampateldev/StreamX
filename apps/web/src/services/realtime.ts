@@ -1,4 +1,5 @@
 import type { WebSocketMessage } from '@streamx/shared';
+import { cognitoEnabled, freshAccessToken } from './authTokens';
 
 type MessageListener = (msg: WebSocketMessage) => void;
 
@@ -16,11 +17,13 @@ export class RealtimeClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private broadcastId: string;
   private wsUrl?: string;
+  private token?: string | null;
   private closedByUser = false;
 
-  constructor(broadcastId: string, wsUrl?: string) {
+  constructor(broadcastId: string, wsUrl?: string, token?: string | null) {
     this.broadcastId = broadcastId;
     this.wsUrl = wsUrl;
+    this.token = token;
   }
 
   public connect(): void {
@@ -39,9 +42,13 @@ export class RealtimeClient {
     }
   }
 
-  private connectWebSocket(url: string): void {
+  private async connectWebSocket(url: string): Promise<void> {
     try {
-      this.ws = new WebSocket(`${url}?broadcastId=${encodeURIComponent(this.broadcastId)}`);
+      const currentToken = await freshAccessToken().catch(() => null);
+      if (this.closedByUser || (cognitoEnabled && !currentToken)) return;
+      const token = currentToken ?? this.token;
+      const query = new URLSearchParams({ broadcastId: this.broadcastId, ...(token ? { token } : {}) });
+      this.ws = new WebSocket(`${url}?${query.toString()}`);
       this.ws.onopen = () => {
         this.reconnectAttempts = 0;
       };

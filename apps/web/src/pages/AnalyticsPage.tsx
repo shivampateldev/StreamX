@@ -12,21 +12,34 @@ import {
 import { Users, TrendingUp, Clock, AlertCircle } from 'lucide-react';
 import type { StreamMetric } from '@streamx/shared';
 import { AppLayout } from '@/layouts/AppLayout';
-import { analyticsProvider } from '@/services/providers';
-import { getBroadcast } from '@/services/broadcastStore';
+import { getBroadcastData, getMetricsData } from '@/services/productData';
+import { useAuth } from '@/features/auth/AuthContext';
 
 export function AnalyticsPage() {
   const { broadcastId = 'demo-live-01' } = useParams();
-  const broadcast = getBroadcast(broadcastId);
+  const { token } = useAuth();
+  const [broadcastTitle, setBroadcastTitle] = useState<string | undefined>();
   const [metrics, setMetrics] = useState<StreamMetric[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   useEffect(() => {
-    analyticsProvider.getMetrics(broadcastId).then(setMetrics).catch(() => {});
-  }, [broadcastId]);
+    let active = true;
+    setLoading(true);
+    setLoadError(false);
+    getBroadcastData(broadcastId, token).then((item) => { if (active) setBroadcastTitle(item?.title); }).catch(() => {});
+    getMetricsData(broadcastId, token)
+      .then((result) => { if (active) setMetrics(result); })
+      .catch(() => { if (active) setLoadError(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [broadcastId, token]);
 
   const latest = metrics[metrics.length - 1];
+  const hasLiveData = Boolean(latest && latest.origin !== 'mock');
   const peak = metrics.reduce((acc, m) => Math.max(acc, m.peakViewers), 0);
-  const totalErrors = metrics.reduce((acc, m) => acc + m.playbackErrors, 0);
+  const errorsKnown = metrics.length > 0 && metrics.every((metric) => metric.playbackErrors !== null);
+  const totalErrors = metrics.reduce((acc, m) => acc + (m.playbackErrors ?? 0), 0);
 
   return (
     <AppLayout>
@@ -35,9 +48,9 @@ export function AnalyticsPage() {
           <div>
             <h1 className="text-2xl font-bold text-white">Broadcast Analytics</h1>
             <p className="text-sm text-slate-400 mt-1">
-              {broadcast?.title ?? broadcastId} •{' '}
-              <span className="text-amber-300">
-                {latest?.origin === 'mock' ? 'Sample / Mock Metrics' : 'Live AWS Metrics'}
+              {broadcastTitle ?? broadcastId} •{' '}
+              <span className="text-stone-500">
+                {loadError ? 'Metrics unavailable' : hasLiveData ? 'Live metrics' : 'No live metrics'}
               </span>
             </p>
           </div>
@@ -45,10 +58,10 @@ export function AnalyticsPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: 'Concurrent Viewers', value: latest?.concurrentViewers ?? 0, icon: Users },
-            { label: 'Peak Viewers', value: peak, icon: TrendingUp },
-            { label: 'Avg Watch Duration', value: '14m 20s', icon: Clock },
-            { label: 'Playback Errors', value: totalErrors, icon: AlertCircle },
+            { label: 'Concurrent Viewers', value: hasLiveData ? latest?.concurrentViewers : '—', icon: Users },
+            { label: 'Peak Viewers', value: hasLiveData ? peak : '—', icon: TrendingUp },
+            { label: 'Avg Watch Duration', value: '—', icon: Clock },
+            { label: 'Playback Errors', value: hasLiveData && errorsKnown ? totalErrors : '—', icon: AlertCircle },
           ].map((stat) => {
             const Icon = stat.icon;
             return (
@@ -70,27 +83,27 @@ export function AnalyticsPage() {
           <h2 className="text-sm font-semibold text-white mb-4">
             Concurrent Viewers Over Time
           </h2>
-          <div className="h-72 w-full">
+          {loading ? <div className="h-72 flex items-center justify-center text-sm text-slate-400">Loading metrics…</div> : loadError ? <div className="h-72 flex items-center justify-center text-sm text-slate-400">Metrics could not be loaded. Check the analytics API connection.</div> : !hasLiveData ? <div className="h-72 flex items-center justify-center text-sm text-slate-400">No live audience data is available for this broadcast yet.</div> : <div className="h-72 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={metrics}>
                 <defs>
                   <linearGradient id="viewerGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                    <stop offset="5%" stopColor="#78886d" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="#78886d" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e4e3dc" />
                 <XAxis
                   dataKey="timestamp"
                   tickFormatter={(v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                  stroke="#64748b"
+                  stroke="#888b81"
                   fontSize={11}
                 />
-                <YAxis stroke="#64748b" fontSize={11} />
+                <YAxis stroke="#888b81" fontSize={11} />
                 <Tooltip
                   contentStyle={{
-                    backgroundColor: '#0b0f17',
-                    borderColor: '#1f293d',
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--line)',
                     borderRadius: 8,
                     fontSize: 12,
                   }}
@@ -98,13 +111,13 @@ export function AnalyticsPage() {
                 <Area
                   type="monotone"
                   dataKey="concurrentViewers"
-                  stroke="#3b82f6"
+                  stroke="#78886d"
                   strokeWidth={2}
                   fill="url(#viewerGrad)"
                 />
               </AreaChart>
             </ResponsiveContainer>
-          </div>
+          </div>}
         </div>
       </div>
     </AppLayout>

@@ -18,8 +18,8 @@ export interface IVSProvider {
   createChannel(name: string): Promise<IVSChannelInfo>;
   getChannel(channelArn: string): Promise<IVSChannelInfo | null>;
   getStreamKey(channelArn: string, authToken: string): Promise<string>;
-  startBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }>;
-  stopBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }>;
+  startBroadcast(broadcastId: string, authToken?: string): Promise<{ status: BroadcastStatus }>;
+  stopBroadcast(broadcastId: string, authToken?: string): Promise<{ status: BroadcastStatus }>;
   getPlaybackUrl(channelArn: string): Promise<string>;
   getStreamHealth(broadcastId: string): Promise<StreamHealth>;
 }
@@ -60,12 +60,12 @@ export class MockIVSProvider implements IVSProvider {
     return `sk_mock_${btoa(channelArn).slice(0, 16)}`;
   }
 
-  async startBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }> {
+  async startBroadcast(broadcastId: string, _authToken?: string): Promise<{ status: BroadcastStatus }> {
     this.broadcastStates.set(broadcastId, 'LIVE');
     return { status: 'LIVE' };
   }
 
-  async stopBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }> {
+  async stopBroadcast(broadcastId: string, _authToken?: string): Promise<{ status: BroadcastStatus }> {
     this.broadcastStates.set(broadcastId, 'ENDED');
     return { status: 'ENDED' };
   }
@@ -81,6 +81,7 @@ export class MockIVSProvider implements IVSProvider {
     const state = this.broadcastStates.get(broadcastId) ?? 'READY';
     return {
       connectionState: state === 'LIVE' ? 'CONNECTED' : 'DISCONNECTED',
+      viewerCount: null,
       broadcastState: state,
       resolution: state === 'LIVE' ? '1280x720' : null,
       frameRate: state === 'LIVE' ? 30 : null,
@@ -125,33 +126,33 @@ export class AWSIVSProvider implements IVSProvider {
     return res.json();
   }
 
-  async getStreamKey(channelArn: string, authToken: string): Promise<string> {
+  async getStreamKey(broadcastId: string, authToken: string): Promise<string> {
     const res = await fetch(`${this.apiBaseUrl}/ivs/stream-key`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${authToken}`,
       },
-      body: JSON.stringify({ channelArn }),
+      body: JSON.stringify({ broadcastId }),
     });
     if (!res.ok) throw new Error(`Failed to retrieve stream key: ${res.status}`);
     const data = (await res.json()) as { streamKey: string };
     return data.streamKey;
   }
 
-  async startBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }> {
+  async startBroadcast(broadcastId: string, authToken?: string): Promise<{ status: BroadcastStatus }> {
     const res = await fetch(
       `${this.apiBaseUrl}/broadcasts/${encodeURIComponent(broadcastId)}/start`,
-      { method: 'POST' }
+      { method: 'POST', headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined }
     );
     if (!res.ok) throw new Error(`Failed to start broadcast: ${res.status}`);
     return res.json();
   }
 
-  async stopBroadcast(broadcastId: string): Promise<{ status: BroadcastStatus }> {
+  async stopBroadcast(broadcastId: string, authToken?: string): Promise<{ status: BroadcastStatus }> {
     const res = await fetch(
       `${this.apiBaseUrl}/broadcasts/${encodeURIComponent(broadcastId)}/stop`,
-      { method: 'POST' }
+      { method: 'POST', headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined }
     );
     if (!res.ok) throw new Error(`Failed to stop broadcast: ${res.status}`);
     return res.json();
@@ -178,7 +179,9 @@ export interface TranscribeProvider {
   startTranscription(
     broadcastId: string,
     language: string,
-    onSegment: (segment: TranscriptSegment) => void
+    onSegment: (segment: TranscriptSegment) => void,
+    audioStream?: MediaStream,
+    onError?: (message: string) => void
   ): Promise<void>;
   stopTranscription(): Promise<void>;
 }
@@ -191,7 +194,9 @@ export class MockTranscribeProvider implements TranscribeProvider {
   async startTranscription(
     broadcastId: string,
     language: string,
-    onSegment: (segment: TranscriptSegment) => void
+    onSegment: (segment: TranscriptSegment) => void,
+    _audioStream?: MediaStream,
+    _onError?: (message: string) => void
   ): Promise<void> {
     this.stopTranscription();
     const samplePhrases = [
@@ -230,7 +235,7 @@ export class AWSTranscribeProvider implements TranscribeProvider {
 
   async startTranscription(): Promise<void> {
     throw new Error(
-      'Amazon Transcribe Streaming is disabled by default to protect the $20 AWS budget ($1.44/hr). Enable VITE_ENABLE_TRANSCRIBE=true and provision Cognito Identity Pool temporary credentials to activate.'
+      'Amazon Transcribe is not configured for this deployment. Enable it during CDK synthesis and provide the authenticated Cognito identity-pool configuration.'
     );
   }
 

@@ -74,7 +74,7 @@ export interface StreamMetric {
   timestamp: string;
   concurrentViewers: number;
   peakViewers: number;
-  playbackErrors: number;
+  playbackErrors: number | null;
   origin: MetricOrigin;
 }
 
@@ -115,13 +115,14 @@ export type ConnectionState =
 
 export interface StreamHealth {
   connectionState: ConnectionState;
+  viewerCount: number | null;
   broadcastState: BroadcastStatus;
   resolution: string | null; // e.g. "1280x720" or null if unavailable
   frameRate: number | null;
-  audioAvailable: boolean;
-  playbackErrors: number;
-  reconnectionEvents: number;
-  interruptions: number;
+  audioAvailable: boolean | null;
+  playbackErrors: number | null;
+  reconnectionEvents: number | null;
+  interruptions: number | null;
   lastUpdated: string;
   provider: 'mock' | 'aws-ivs';
 }

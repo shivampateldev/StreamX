@@ -201,6 +201,7 @@ export class AudioLevelAnalyzer {
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private gainNode: GainNode | null = null;
+  private destination: MediaStreamAudioDestinationNode | null = null;
   private dataArray: Uint8Array<ArrayBuffer> | null = null;
 
   public attachStream(stream: MediaStream): void {
@@ -211,10 +212,12 @@ export class AudioLevelAnalyzer {
     const source = this.audioCtx.createMediaStreamSource(stream);
     this.gainNode = this.audioCtx.createGain();
     this.analyser = this.audioCtx.createAnalyser();
+    this.destination = this.audioCtx.createMediaStreamDestination();
     this.analyser.fftSize = 256;
 
     source.connect(this.gainNode);
     this.gainNode.connect(this.analyser);
+    this.analyser.connect(this.destination);
     this.dataArray = new Uint8Array(this.analyser.frequencyBinCount);
   }
 
@@ -222,6 +225,10 @@ export class AudioLevelAnalyzer {
     if (this.gainNode) {
       this.gainNode.gain.value = Math.max(0, Math.min(1, volume));
     }
+  }
+
+  public getOutputStream(): MediaStream {
+    return this.destination?.stream ?? new MediaStream();
   }
 
   public getLevel(): number {
@@ -241,6 +248,8 @@ export class AudioLevelAnalyzer {
     }
     this.analyser = null;
     this.gainNode = null;
+    this.destination?.stream.getTracks().forEach((track) => track.stop());
+    this.destination = null;
     this.dataArray = null;
   }
 }

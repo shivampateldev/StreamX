@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   Users,
   Maximize2,
@@ -8,41 +8,51 @@ import {
   CheckCircle2,
   AlertTriangle,
 } from 'lucide-react';
-import type { Poll, TranscriptSegment } from '@streamx/shared';
+import type { Broadcast, Poll, TranscriptSegment } from '@streamx/shared';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
-import {
-  getBroadcast,
-  listPolls,
-  savePoll,
-  submitVoteLocal,
-} from '@/services/broadcastStore';
+import { WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
+import { getBroadcastData, getHealthData, isAwsMode, listPollsData, savePollData, voteData } from '@/services/productData';
+import type { MediaPlayer } from 'amazon-ivs-player';
+
+function anonymousViewerId() {
+  const key = 'streamx_anonymous_viewer';
+  let value = localStorage.getItem(key);
+  if (!value) { value = `guest_${crypto.randomUUID()}`; localStorage.setItem(key, value); }
+  return value;
+}
 
 export function WatchPage() {
   const { broadcastId = 'demo-live-01' } = useParams();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const { pushToast } = useToast();
+  const navigate = useNavigate();
 
-  const [broadcast, setBroadcast] = useState(() => getBroadcast(broadcastId));
-  const [viewerCount, setViewerCount] = useState(24);
-  const [polls, setPolls] = useState<Poll[]>(() => listPolls(broadcastId));
+  const [broadcast, setBroadcast] = useState<Broadcast | undefined>();
+  const [viewerCount, setViewerCount] = useState<number | null>(null);
+  const [polls, setPolls] = useState<Poll[]>([]);
   const [votedPolls, setVotedPolls] = useState<Record<string, string>>({});
   const [showCaptions, setShowCaptions] = useState(true);
   const [captions, setCaptions] = useState<TranscriptSegment[]>([]);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [playerRetry, setPlayerRetry] = useState(0);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playerRef = useRef<MediaPlayer | null>(null);
   const rtRef = useRef<RealtimeClient | null>(null);
 
-  const viewerId = user?.userId ?? 'anon_viewer_local';
 
   useEffect(() => {
-    const rt = new RealtimeClient(broadcastId, import.meta.env.VITE_WS_URL);
+    let active = true;
+    getBroadcastData(broadcastId, token).then((item) => { if (active) setBroadcast(item); }).catch((error: unknown) => { if (active) pushToast(error instanceof Error ? error.message : 'Broadcast details could not be loaded.', 'error'); });
+    listPollsData(broadcastId).then((items) => { if (active) setPolls(items); }).catch(() => {});
+    const rt = new RealtimeClient(broadcastId, WS_URL, token);
     rt.connect();
     const unsub = rt.subscribe((msg) => {
       if (msg.type === 'POLL_CREATED' || msg.type === 'POLL_UPDATED' || msg.type === 'POLL_CLOSED') {
-        savePoll(msg.payload);
+        savePollData(msg.payload);
         setPolls((prev) => {
           const idx = prev.findIndex((p) => p.pollId === msg.payload.pollId);
           if (idx >= 0) {
@@ -64,19 +74,52 @@ export function WatchPage() {
     return () => {
       unsub();
       rt.disconnect();
+      active = false;
     };
-  }, [broadcastId]);
+  }, [broadcastId, token]);
 
-  const handleVote = (pollId: string, optionId: string) => {
-    const { poll, duplicate } = submitVoteLocal(pollId, viewerId, optionId);
+  useEffect(() => {
+    if (!isAwsMode || broadcast?.status !== 'LIVE') return;
+    let active = true;
+    const refresh = () => getHealthData(broadcastId).then((health) => { if (active) setViewerCount(health.viewerCount); }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 30_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [broadcastId, broadcast?.status]);
+
+  useEffect(() => {
+    const url = broadcast?.playbackUrl;
+    const video = videoRef.current;
+    if (!url || url.startsWith('mock:') || !video) return;
+    let active = true;
+    import('amazon-ivs-player').then((sdk) => {
+      if (!active) return;
+      if (!sdk.isPlayerSupported) { setPlaybackError('This browser does not support the Amazon IVS player.'); return; }
+      const player = sdk.create({
+        wasmWorker: 'https://player.live-video.net/1.58.0/amazon-ivs-wasmworker.min.js',
+        wasmBinary: 'https://player.live-video.net/1.58.0/amazon-ivs-wasmworker.min.wasm',
+      });
+      playerRef.current = player;
+      player.attachHTMLVideoElement(video);
+      player.addEventListener(sdk.PlayerEventType.ERROR, () => setPlaybackError('Playback could not start. Try again or check the broadcast connection.'));
+      player.load(url);
+    }).catch(() => setPlaybackError('The Amazon IVS player could not be loaded.'));
+    return () => { active = false; playerRef.current?.delete(); playerRef.current = null; };
+  }, [broadcast?.playbackUrl, playerRetry]);
+
+  const handleVote = async (pollId: string, optionId: string) => {
+    if (isAwsMode && !token) { navigate('/login'); return; }
+    try {
+    const { poll, duplicate } = await voteData(pollId, user?.userId ?? anonymousViewerId(), optionId, token);
     if (duplicate) {
       pushToast('You have already voted in this poll', 'error');
       return;
     }
     setVotedPolls((prev) => ({ ...prev, [pollId]: optionId }));
     setPolls((prev) => prev.map((p) => (p.pollId === pollId ? poll : p)));
-    rtRef.current?.send({ type: 'POLL_UPDATED', payload: poll });
+    if (!isAwsMode) rtRef.current?.send({ type: 'POLL_UPDATED', payload: poll });
     pushToast('Vote recorded', 'success');
+    } catch (error) { pushToast(error instanceof Error ? error.message : 'Your vote could not be recorded.', 'error'); }
   };
 
   const toggleFullscreen = () => {
@@ -104,7 +147,7 @@ export function WatchPage() {
                 <AlertTriangle className="h-8 w-8 text-amber-400 mx-auto mb-2" />
                 <p className="text-sm text-slate-300">{playbackError}</p>
                 <button
-                  onClick={() => setPlaybackError(null)}
+                  onClick={() => { setPlaybackError(null); setPlayerRetry((attempt) => attempt + 1); }}
                   className="mt-3 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white"
                 >
                   Reconnect Player
@@ -119,7 +162,7 @@ export function WatchPage() {
                 />
                 <p className="text-sm font-medium text-slate-200">
                   {isLive
-                    ? 'Connected to StreamX Playback (Local Mock IVS Player)'
+                    ? (broadcast?.playbackUrl?.startsWith('mock:') ? 'Playback is not connected in this local preview' : 'Waiting for playback')
                     : 'Broadcast is currently offline'}
                 </p>
                 <p className="text-xs text-slate-500 mt-1 font-mono">
@@ -127,6 +170,8 @@ export function WatchPage() {
                 </p>
               </div>
             )}
+
+            {broadcast?.playbackUrl && !broadcast.playbackUrl.startsWith('mock:') && !playbackError && <video ref={videoRef} controls playsInline className="absolute inset-0 w-full h-full object-contain bg-black" aria-label={`${broadcast.title} live video`} />}
 
             {/* Top-left LIVE badge */}
             <div className="absolute top-3 left-3 flex items-center gap-2">
@@ -141,7 +186,7 @@ export function WatchPage() {
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur px-2.5 py-0.5 text-xs text-slate-200">
                 <Users className="h-3 w-3 text-blue-400" />
-                {viewerCount}
+                {viewerCount ?? '—'}
               </span>
             </div>
 
@@ -153,6 +198,7 @@ export function WatchPage() {
                   showCaptions ? 'bg-blue-600/80 text-white' : 'bg-black/60 text-slate-300'
                 }`}
                 title="Toggle Captions"
+                aria-label="Toggle live captions"
               >
                 <Subtitles className="h-4 w-4" />
               </button>
@@ -160,6 +206,7 @@ export function WatchPage() {
                 onClick={toggleFullscreen}
                 className="p-2 rounded-lg bg-black/60 backdrop-blur text-slate-200 hover:bg-black/80"
                 title="Fullscreen"
+                aria-label="Enter fullscreen"
               >
                 <Maximize2 className="h-4 w-4" />
               </button>
