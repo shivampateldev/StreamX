@@ -71,7 +71,7 @@ async function createBroadcast(input: Record<string, unknown>, user: { userId: s
     ownerId: user.userId,
     hostName: user.name ?? user.email?.split('@')[0] ?? 'Broadcaster',
     status: 'READY',
-    provider: 'mock',
+    provider: 'webrtc-p2p',
     providerRoomName: roomName,
     createdAt: new Date().toISOString(),
   };
@@ -248,7 +248,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         reconnectionEvents: null,
         interruptions: null,
         lastUpdated: new Date().toISOString(),
-        provider: 'mock',
+        provider: 'webrtc-p2p',
       };
       return response(200, health);
     }

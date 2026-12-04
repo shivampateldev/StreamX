@@ -16,7 +16,6 @@ import { WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
 import { createPeerConnection } from '@/services/webrtcPeer';
 import { getBroadcastData, getHealthData, isAwsMode, listPollsData, savePollData, voteData } from '@/services/productData';
-import type { MediaPlayer } from 'amazon-ivs-player';
 
 function anonymousViewerId() {
   const key = 'streamx_anonymous_viewer';

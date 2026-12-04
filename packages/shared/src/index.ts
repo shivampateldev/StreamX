@@ -24,7 +24,7 @@ export interface Broadcast {
   description: string;
   thumbnailUrl?: string;
   status: BroadcastStatus;
-  provider?: 'livekit' | 'mock';
+  provider?: 'webrtc-p2p' | 'livekit' | 'mock';
   providerRoomName?: string;
   ownerId?: string;
   channelArn?: string;
@@ -127,7 +127,7 @@ export interface StreamHealth {
   reconnectionEvents: number | null;
   interruptions: number | null;
   lastUpdated: string;
-  provider: 'mock' | 'livekit' | 'aws-ivs';
+  provider: 'webrtc-p2p' | 'mock' | 'livekit' | 'aws-ivs';
 }
 
 export type WebSocketMessage =
