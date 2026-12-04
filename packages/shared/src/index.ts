@@ -137,5 +137,10 @@ export type WebSocketMessage =
   | { type: 'VIEWER_COUNT'; payload: { broadcastId: string; count: number; peak: number } }
   | { type: 'TRANSCRIPT'; payload: TranscriptSegment }
   | { type: 'BROADCAST_STATUS'; payload: { broadcastId: string; status: BroadcastStatus } }
+  | { type: 'WEBRTC_JOIN'; payload: { broadcastId: string; viewerId: string } }
+  | { type: 'WEBRTC_OFFER'; payload: { broadcastId: string; targetId: string; sdp: RTCSessionDescriptionInit } }
+  | { type: 'WEBRTC_ANSWER'; payload: { broadcastId: string; fromId: string; sdp: RTCSessionDescriptionInit } }
+  | { type: 'WEBRTC_ICE'; payload: { broadcastId: string; targetId?: string; fromId?: string; candidate: RTCIceCandidateInit } }
+  | { type: 'WEBRTC_LEAVE'; payload: { broadcastId: string; viewerId: string } }
   | { type: 'PING'; payload: { timestamp: number } }
   | { type: 'PONG'; payload: { timestamp: number } };

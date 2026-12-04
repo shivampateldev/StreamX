@@ -54,6 +54,34 @@ export async function handler(event: SocketEvent) {
     return { statusCode: 200, body: 'Pong.' };
   }
 
+  const webrtcTypes = new Set(['WEBRTC_JOIN', 'WEBRTC_OFFER', 'WEBRTC_ANSWER', 'WEBRTC_ICE', 'WEBRTC_LEAVE']);
+  if (message.type && webrtcTypes.has(message.type)) {
+    if (message.payload?.broadcastId !== record.broadcastId) {
+      return { statusCode: 400, body: 'Signaling broadcast does not match this connection.' };
+    }
+    if (message.type === 'WEBRTC_OFFER') {
+      const broadcast = await doc.send(new GetCommand({ TableName: broadcastsTable, Key: { broadcastId: record.broadcastId } }));
+      if ((broadcast.Item as { hostId?: string } | undefined)?.hostId !== record.userId) {
+        return { statusCode: 403, body: 'Only the broadcaster can send WebRTC offers.' };
+      }
+    }
+    const clients = await doc.send(new QueryCommand({ TableName: connectionsTable, IndexName: 'broadcastId-index', KeyConditionExpression: 'broadcastId = :broadcastId', ExpressionAttributeValues: { ':broadcastId': record.broadcastId } }));
+    await Promise.all((clients.Items ?? []).map(async (item) => {
+      const target = item as { connectionId: string; endpoint: string };
+      if (target.connectionId === connectionId) return;
+      try {
+        await new ApiGatewayManagementApiClient({ endpoint: target.endpoint }).send(
+          new PostToConnectionCommand({ ConnectionId: target.connectionId, Data: Buffer.from(JSON.stringify(message)) })
+        );
+      } catch (error) {
+        if (error && typeof error === 'object' && '$metadata' in error && (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 410) {
+          await doc.send(new DeleteCommand({ TableName: connectionsTable, Key: { connectionId: target.connectionId } }));
+        }
+      }
+    }));
+    return { statusCode: 200, body: 'Signaling relayed.' };
+  }
+
   if (message.type !== 'TRANSCRIPT') return { statusCode: 403, body: 'This event must be submitted through the application API.' };
   const broadcast = await doc.send(new GetCommand({ TableName: broadcastsTable, Key: { broadcastId: record.broadcastId } }));
   if ((broadcast.Item as { hostId?: string } | undefined)?.hostId !== record.userId) return { statusCode: 403, body: 'Only the broadcaster can publish captions.' };

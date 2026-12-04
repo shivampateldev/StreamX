@@ -29,7 +29,8 @@ import { validateCreatePoll } from '@streamx/validation';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/features/auth/AuthContext';
-import { ivsProvider, transcribeProvider, TRANSCRIBE_READY, WS_URL } from '@/services/providers';
+import { transcribeProvider, TRANSCRIBE_READY, WS_URL } from '@/services/providers';
+import { createPeerConnection } from '@/services/webrtcPeer';
 import { RealtimeClient } from '@/services/realtime';
 import { isAwsMode, getBroadcastData, getHealthData, listPollsData, savePollData, updateBroadcastStatusData, createPollData, closePollData } from '@/services/productData';
 import { getStreamKeyRemote } from '@/services/apiClient';
@@ -91,6 +92,7 @@ export function StudioPage() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const realtimeRef = useRef<RealtimeClient | null>(null);
+  const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const publisherRef = useRef<IVSPublisher | null>(null);
 
   useEffect(() => {
@@ -133,6 +135,33 @@ export function StudioPage() {
           return [msg.payload, ...prev];
         });
         savePollData(msg.payload);
+      } else if (msg.type === 'WEBRTC_JOIN') {
+        const viewerId = msg.payload.viewerId;
+        const program = compositorRef.current?.start();
+        if (!program) return;
+        peersRef.current.get(viewerId)?.close();
+        const pc = createPeerConnection((candidate) => {
+          rt.send({
+            type: 'WEBRTC_ICE',
+            payload: { broadcastId, targetId: viewerId, candidate: candidate.toJSON() },
+          });
+        });
+        program.getTracks().forEach((track) => pc.addTrack(track, program));
+        micStreamRef.current?.getAudioTracks().forEach((track) => pc.addTrack(track, micStreamRef.current!));
+        peersRef.current.set(viewerId, pc);
+        void pc.createOffer().then(async (offer) => {
+          await pc.setLocalDescription(offer);
+          rt.send({ type: 'WEBRTC_OFFER', payload: { broadcastId, targetId: viewerId, sdp: offer } });
+        });
+      } else if (msg.type === 'WEBRTC_ANSWER') {
+        const pc = peersRef.current.get(msg.payload.fromId);
+        if (pc) void pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp));
+      } else if (msg.type === 'WEBRTC_ICE' && msg.payload.fromId) {
+        const pc = peersRef.current.get(msg.payload.fromId);
+        if (pc) void pc.addIceCandidate(new RTCIceCandidate(msg.payload.candidate));
+      } else if (msg.type === 'WEBRTC_LEAVE') {
+        peersRef.current.get(msg.payload.viewerId)?.close();
+        peersRef.current.delete(msg.payload.viewerId);
       }
     });
     realtimeRef.current = rt;
@@ -301,34 +330,21 @@ export function StudioPage() {
 
   const handleStartBroadcast = async () => {
     try {
-      if (isAwsMode) {
-        if (!broadcast?.channelArn || !broadcast.ingestEndpoint) throw new Error('This broadcast has no Amazon IVS channel configured.');
-        const key = await getStreamKeyRemote(broadcastId, token);
-        const program = compositorRef.current?.start();
-        if (!program) throw new Error('The program preview is not ready.');
-        publisherRef.current?.destroy();
-        publisherRef.current = await IVSPublisher.create(broadcast.ingestEndpoint, program, audioAnalyzerRef.current, (state) => {
-          const mapped = state === 'connected' ? 'CONNECTED' : state === 'connecting' ? 'CONNECTING' : state === 'failed' ? 'ERROR' : state === 'disconnected' ? 'RECONNECTING' : 'DISCONNECTED';
-          setHealth((previous) => ({ ...previous, connectionState: mapped, lastUpdated: new Date().toISOString() }));
-        }, (message) => pushToast(message, 'error'));
-        await publisherRef.current.start(key.streamKey);
-        const saved = await updateBroadcastStatusData(broadcastId, 'LIVE', user?.userId, token);
-        setBroadcast(saved);
-        setStatus(saved.status);
-        setHealth((h) => ({ ...h, broadcastState: saved.status, audioAvailable: Boolean(audioAnalyzerRef.current), lastUpdated: new Date().toISOString() }));
-        pushToast('Broadcast is live on Amazon IVS.', 'success');
-      } else {
-        const res = await ivsProvider.startBroadcast(broadcastId);
-        const saved = await updateBroadcastStatusData(broadcastId, res.status, user?.userId, token);
-        if (saved) setBroadcast(saved);
-        setStatus(res.status);
-        setHealth((h) => ({ ...h, connectionState: 'DISCONNECTED', broadcastState: res.status, lastUpdated: new Date().toISOString() }));
-        pushToast('Local preview state only; no video is being transmitted.', 'info');
-      }
-      if (!isAwsMode) realtimeRef.current?.send({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: 'LIVE' } });
+      const program = compositorRef.current?.start();
+      if (!program) throw new Error('The program preview is not ready.');
+      const saved = await updateBroadcastStatusData(broadcastId, 'LIVE', user?.userId, token);
+      if (saved) setBroadcast(saved);
+      setStatus('LIVE');
+      setHealth((h) => ({
+        ...h,
+        connectionState: 'CONNECTED',
+        broadcastState: 'LIVE',
+        audioAvailable: Boolean(audioAnalyzerRef.current),
+        lastUpdated: new Date().toISOString(),
+      }));
+      realtimeRef.current?.send({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: 'LIVE' } });
+      pushToast('Broadcast is LIVE (WebRTC P2P ready for viewers).', 'success');
     } catch (err) {
-      publisherRef.current?.destroy();
-      publisherRef.current = null;
       pushToast(err instanceof Error ? err.message : 'Failed to start broadcast', 'error');
     }
   };
@@ -338,20 +354,20 @@ export function StudioPage() {
     try {
       await transcribeProvider.stopTranscription();
       setCaptionsEnabled(false);
-      if (isAwsMode) publisherRef.current?.stop();
-      const res = isAwsMode ? { status: 'ENDED' as const } : await ivsProvider.stopBroadcast(broadcastId);
-      const saved = await updateBroadcastStatusData(broadcastId, res.status, user?.userId, token);
+      peersRef.current.forEach((pc) => pc.close());
+      peersRef.current.clear();
+      const saved = await updateBroadcastStatusData(broadcastId, 'ENDED', user?.userId, token);
       if (saved) setBroadcast(saved);
-      setStatus(res.status);
+      setStatus('ENDED');
       setHealth((h) => ({
         ...h,
         connectionState: 'DISCONNECTED',
-        broadcastState: res.status,
+        broadcastState: 'ENDED',
         lastUpdated: new Date().toISOString(),
       }));
-      if (!isAwsMode) realtimeRef.current?.send({
+      realtimeRef.current?.send({
         type: 'BROADCAST_STATUS',
-        payload: { broadcastId, status: res.status },
+        payload: { broadcastId, status: 'ENDED' },
       });
       pushToast('Broadcast ended', 'info');
     } catch (err) {

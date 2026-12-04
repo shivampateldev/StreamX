@@ -14,6 +14,7 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
+import { createPeerConnection } from '@/services/webrtcPeer';
 import { getBroadcastData, getHealthData, isAwsMode, listPollsData, savePollData, voteData } from '@/services/productData';
 import type { MediaPlayer } from 'amazon-ivs-player';
 
@@ -42,6 +43,9 @@ export function WatchPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<MediaPlayer | null>(null);
   const rtRef = useRef<RealtimeClient | null>(null);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const viewerId = user?.userId ?? anonymousViewerId();
 
 
   useEffect(() => {
@@ -66,12 +70,45 @@ export function WatchPage() {
         setCaptions((prev) => [...prev.slice(-3), msg.payload]);
       } else if (msg.type === 'BROADCAST_STATUS') {
         setBroadcast((b) => (b ? { ...b, status: msg.payload.status } : b));
+        if (msg.payload.status === 'ENDED') {
+          peerRef.current?.close();
+          peerRef.current = null;
+          if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+        }
       } else if (msg.type === 'VIEWER_COUNT') {
         setViewerCount(msg.payload.count);
+      } else if (msg.type === 'WEBRTC_OFFER' && msg.payload.targetId === viewerId) {
+        peerRef.current?.close();
+        const pc = createPeerConnection(
+          (candidate) => {
+            rt.send({
+              type: 'WEBRTC_ICE',
+              payload: { broadcastId, fromId: viewerId, candidate: candidate.toJSON() },
+            });
+          },
+          (remoteStream) => {
+            if (remoteVideoRef.current) {
+              remoteVideoRef.current.srcObject = remoteStream;
+              void remoteVideoRef.current.play().catch(() => {});
+            }
+          }
+        );
+        peerRef.current = pc;
+        void pc.setRemoteDescription(new RTCSessionDescription(msg.payload.sdp)).then(async () => {
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          rt.send({ type: 'WEBRTC_ANSWER', payload: { broadcastId, fromId: viewerId, sdp: answer } });
+        });
+      } else if (msg.type === 'WEBRTC_ICE' && msg.payload.targetId === viewerId) {
+        void peerRef.current?.addIceCandidate(new RTCIceCandidate(msg.payload.candidate));
       }
     });
     rtRef.current = rt;
+    rt.send({ type: 'WEBRTC_JOIN', payload: { broadcastId, viewerId } });
     return () => {
+      rt.send({ type: 'WEBRTC_LEAVE', payload: { broadcastId, viewerId } });
+      peerRef.current?.close();
+      peerRef.current = null;
       unsub();
       rt.disconnect();
       active = false;
@@ -153,6 +190,13 @@ export function WatchPage() {
                   Reconnect Player
                 </button>
               </div>
+            ) : isLive ? (
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                className="w-full h-full object-contain bg-black"
+              />
             ) : (
               <div className="text-center p-6">
                 <Radio
@@ -243,6 +287,13 @@ export function WatchPage() {
               <div className="text-center py-10 text-xs text-slate-500">
                 No active polls yet. Polls launched by the broadcaster will appear here in real time.
               </div>
+            ) : isLive ? (
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                className="w-full h-full object-contain bg-black"
+              />
             ) : (
               <div className="space-y-4">
                 {polls.map((poll) => {
