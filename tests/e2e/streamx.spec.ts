@@ -1,13 +1,31 @@
 import { expect, test } from '@playwright/test';
 
-test('landing page routes into the local dashboard', async ({ page }) => {
+function testAccount() {
+  return { email: `streamx-${crypto.randomUUID()}@example.test`, password: `pA1!${crypto.randomUUID()}` };
+}
+
+async function createDevelopmentAccount(page: import('@playwright/test').Page) {
+  const account = testAccount();
+  await page.goto('/register');
+  await page.getByLabel('Full Name').fill('StreamX Test Host');
+  await page.getByLabel('Email').fill(account.email);
+  await page.getByLabel('Password').fill(account.password);
+  await page.getByRole('button', { name: 'Create Account' }).click();
+  await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
+  return account;
+}
+
+test('landing page routes to sign-in before opening a protected dashboard', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'A better room for going live.' })).toBeVisible();
   await page.getByRole('link', { name: 'Enter studio', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in to StreamX' })).toBeVisible();
+  await createDevelopmentAccount(page);
   await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
 });
 
 test('broadcaster can create a local broadcast and open its studio', async ({ page }) => {
+  await createDevelopmentAccount(page);
   await page.goto('/dashboard');
   await page.getByRole('button', { name: 'Create Broadcast' }).first().click();
   await page.getByPlaceholder('Product Launch Keynote').fill('Playwright smoke broadcast');
@@ -28,6 +46,7 @@ test('watch page explains mock playback without claiming a live video feed', asy
 });
 
 test('broadcaster poll appears in the viewer room and accepts a vote', async ({ page, context }) => {
+  await createDevelopmentAccount(page);
   await page.goto('/studio/demo-live-01');
   await page.getByPlaceholder('Ask your audience a question...').fill('Which scene should come next?');
   await page.getByPlaceholder('Option 1').fill('Camera');
@@ -39,6 +58,106 @@ test('broadcaster poll appears in the viewer room and accepts a vote', async ({ 
   await viewer.goto('/watch/demo-live-01');
   await expect(viewer.getByText('Which scene should come next?', { exact: true })).toBeVisible();
   await viewer.getByRole('button', { name: 'Camera' }).click();
-  await expect(viewer.getByText('1 votes')).toBeVisible();
+  await expect(viewer.getByText('1 vote', { exact: true })).toBeVisible();
   await expect(viewer.getByRole('button', { name: 'Camera' })).toBeDisabled();
+});
+
+test('empty and malformed sign-in fields are rejected', async ({ page }) => {
+  await page.goto('/login');
+  const email = page.getByLabel('Email');
+  const password = page.getByLabel('Password');
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  expect(await email.evaluate((input: HTMLInputElement) => input.validity.valueMissing)).toBe(true);
+  expect(await password.evaluate((input: HTMLInputElement) => input.validity.valueMissing)).toBe(true);
+
+  await email.fill('not-an-email');
+  await password.fill('some-password');
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  expect(await email.evaluate((input: HTMLInputElement) => input.validity.typeMismatch)).toBe(true);
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test('unknown email and wrong password fail; a registered user can sign in', async ({ page }) => {
+  const account = await createDevelopmentAccount(page);
+  await page.getByTitle('Sign out').click();
+
+  await page.getByLabel('Email').fill(`unknown-${crypto.randomUUID()}@example.test`);
+  await page.getByLabel('Password').fill(account.password);
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  await expect(page.getByRole('alert')).toContainText('Email or password is incorrect');
+
+  await page.getByLabel('Email').fill(account.email);
+  await page.getByLabel('Password').fill('incorrect-password');
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  await expect(page.getByRole('alert')).toContainText('Email or password is incorrect');
+  await expect(page).toHaveURL(/\/login$/);
+
+  await page.getByLabel('Password').fill(account.password);
+  await page.getByRole('button', { name: 'Sign In' }).click();
+  await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
+});
+
+test('development session restores for its tab and logout blocks protected routes', async ({ page }) => {
+  await createDevelopmentAccount(page);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: /Good to see you/ })).toBeVisible();
+  await page.getByTitle('Sign out').click();
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('heading', { name: 'Sign in to StreamX' })).toBeVisible();
+});
+
+test('forged development session does not unlock a protected route', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('streamx_development_session', 'forged-user-id'));
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test('Cognito provider failure rejects sign-in and leaves protected routes locked', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __STREAMX_CONFIG__: {
+      cognitoClientId: 'test-client', cognitoDomain: 'https://cognito.test', userPoolId: 'us-east-1_test', awsRegion: 'us-east-1', appMode: 'production',
+    } });
+    sessionStorage.setItem('streamx_pkce_verifier', 'test-verifier');
+    sessionStorage.setItem('streamx_cognito_state', 'test-state');
+  });
+  await page.route('https://cognito.test/oauth2/token', (route) => route.fulfill({
+    status: 401,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'invalid_grant', error_description: 'The authorization code is invalid.' }),
+  }));
+  await page.goto('/auth/callback?code=invalid-code&state=test-state');
+  await expect(page.getByRole('heading', { name: 'Sign-in needs attention' })).toBeVisible();
+  await expect(page.getByText('The authorization code is invalid.')).toBeVisible();
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('button', { name: 'Continue to sign in' })).toBeVisible();
+  await expect(page.getByLabel('Email')).toHaveCount(0);
+});
+
+test('an unverified Cognito session is cleared and cannot restore protected access', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __STREAMX_CONFIG__: {
+      cognitoClientId: 'test-client', cognitoDomain: 'https://cognito.test', userPoolId: 'us-east-1_test', awsRegion: 'us-east-1', appMode: 'production',
+    } });
+    sessionStorage.setItem('streamx_cognito_access', 'unverified-access-token');
+    sessionStorage.setItem('streamx_cognito_id', 'unverified.identity.token');
+    sessionStorage.setItem('streamx_cognito_expires', String(Date.now() + 60 * 60 * 1000));
+  });
+  await page.route('https://cognito.test/oauth2/userInfo', (route) => route.fulfill({
+    status: 401,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'invalid_token' }),
+  }));
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await page.evaluate(() => sessionStorage.getItem('streamx_cognito_access'))).toBeNull();
+});
+
+test('production with missing Cognito configuration never enables development auth', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __STREAMX_CONFIG__: { appMode: 'production' } }));
+  await page.goto('/dashboard');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByText(/Cognito is not configured/)).toBeVisible();
+  await expect(page.getByLabel('Email')).toHaveCount(0);
 });

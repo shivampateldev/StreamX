@@ -4,22 +4,35 @@ import { Radio } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
-import type { UserRole } from '@streamx/shared';
-import { cognitoEnabled } from '@/services/authTokens';
+import { authMode, beginCognitoSignIn } from '@/services/authTokens';
 
 export function LoginPage() {
-  const [email, setEmail] = useState('broadcaster@streamx.dev');
-  const [password, setPassword] = useState('demo-password');
-  const [role, setRole] = useState<UserRole>('broadcaster');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const { login } = useAuth();
   const { pushToast } = useToast();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await login(email, password, role);
-    pushToast('Signed in to StreamX Studio', 'success');
-    navigate('/dashboard');
+    setError('');
+    setBusy(true);
+    try {
+      await login(email, password);
+      pushToast('Signed in to StreamX Studio', 'success');
+      navigate('/dashboard');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Sign-in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startCognitoSignIn = () => {
+    setError('');
+    void beginCognitoSignIn().catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Sign-in could not be started.'));
   };
 
   return (
@@ -32,14 +45,15 @@ export function LoginPage() {
           </div>
           <div>
             <h1 className="text-xl font-bold text-white">Sign in to StreamX</h1>
-            <p className="text-xs text-slate-400">Local Mock Auth (Cognito-ready)</p>
+            <p className="text-xs text-slate-400">{authMode === 'cognito' ? 'Secure account sign-in' : authMode === 'development' ? 'Development account sign-in' : 'Account sign-in unavailable'}</p>
           </div>
         </div>
 
-        {cognitoEnabled ? <div className="space-y-4"><p className="text-sm text-slate-400">Continue to StreamX’s secure account sign-in.</p><button type="button" onClick={() => { void login('', ''); }} className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors">Continue to sign in</button></div> : <form onSubmit={handleSubmit} className="space-y-4">
+        {authMode === 'cognito' ? <div className="space-y-4"><p className="text-sm text-slate-400">Continue to StreamX’s secure account sign-in.</p><button type="button" onClick={startCognitoSignIn} className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors">Continue to sign in</button></div> : authMode === 'development' ? <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
+            <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
             <input
+              id="login-email"
               type="email"
               required
               value={email}
@@ -48,8 +62,9 @@ export function LoginPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
             <input
+              id="login-password"
               type="password"
               required
               value={password}
@@ -57,32 +72,23 @@ export function LoginPage() {
               className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
             />
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Role (Local Dev)</label>
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value as UserRole)}
-              className="w-full rounded-lg border border-slate-700 bg-[#07090e] px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
-            >
-              <option value="broadcaster">Broadcaster</option>
-              <option value="viewer">Viewer</option>
-              <option value="admin">Administrator</option>
-            </select>
-          </div>
           <button
             type="submit"
-            className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors"
+            disabled={busy}
+            className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-60"
           >
-            Sign In
+            {busy ? 'Signing in…' : 'Sign In'}
           </button>
-        </form>}
+        </form> : <div className="rounded-lg border border-amber-700/50 bg-amber-950/20 px-4 py-3 text-sm text-amber-100" role="alert">Cognito is not configured. This environment cannot create or restore an authenticated session.</div>}
 
-        <p className="mt-5 text-center text-xs text-slate-400">
+        {error && <p className="mt-4 text-sm text-rose-300" role="alert">{error}</p>}
+
+        {authMode !== 'unavailable' && <p className="mt-5 text-center text-xs text-slate-400">
           Need an account?{' '}
           <Link to="/register" className="text-blue-400 hover:underline">
             Register
           </Link>
-        </p>
+        </p>}
       </div>
     </div>
   );

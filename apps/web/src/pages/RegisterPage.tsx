@@ -5,22 +5,37 @@ import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
 import type { UserRole } from '@streamx/shared';
-import { cognitoEnabled } from '@/services/authTokens';
+import { authMode, beginCognitoSignIn } from '@/services/authTokens';
 
 export function RegisterPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('broadcaster');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const { register } = useAuth();
   const { pushToast } = useToast();
   const navigate = useNavigate();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await register(name, email, password, role);
-    pushToast('Account created successfully', 'success');
-    navigate('/dashboard');
+    setError('');
+    setBusy(true);
+    try {
+      await register(name, email, password, role);
+      pushToast('Account created successfully', 'success');
+      navigate('/dashboard');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Account could not be created.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startCognitoSignUp = () => {
+    setError('');
+    void beginCognitoSignIn(true).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : 'Sign-up could not be started.'));
   };
 
   return (
@@ -37,10 +52,11 @@ export function RegisterPage() {
           </div>
         </div>
 
-        {cognitoEnabled ? <div className="space-y-4"><p className="text-sm text-slate-400">Create your account through StreamX’s secure account sign-up.</p><button type="button" onClick={() => { void register('', '', '', 'broadcaster'); }} className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors">Create account</button></div> : <form onSubmit={handleSubmit} className="space-y-4">
+        {authMode === 'cognito' ? <div className="space-y-4"><p className="text-sm text-slate-400">Create your account through StreamX’s secure account sign-up.</p><button type="button" onClick={startCognitoSignUp} className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors">Create account</button></div> : authMode === 'development' ? <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
+            <label htmlFor="register-name" className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
             <input
+              id="register-name"
               type="text"
               required
               value={name}
@@ -50,8 +66,9 @@ export function RegisterPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
+            <label htmlFor="register-email" className="block text-xs font-medium text-slate-300 mb-1.5">Email</label>
             <input
+              id="register-email"
               type="email"
               required
               value={email}
@@ -61,8 +78,9 @@ export function RegisterPage() {
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label htmlFor="register-password" className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
             <input
+              id="register-password"
               type="password"
               required
               minLength={8}
@@ -84,18 +102,21 @@ export function RegisterPage() {
           </div>
           <button
             type="submit"
-            className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors"
+            disabled={busy}
+            className="w-full rounded-lg bg-blue-600 hover:bg-blue-500 py-2.5 text-sm font-semibold text-white transition-colors disabled:opacity-60"
           >
-            Create Account
+            {busy ? 'Creating account…' : 'Create Account'}
           </button>
-        </form>}
+        </form> : <div className="rounded-lg border border-amber-700/50 bg-amber-950/20 px-4 py-3 text-sm text-amber-100" role="alert">Cognito is not configured. This environment cannot create or restore an authenticated session.</div>}
 
-        <p className="mt-5 text-center text-xs text-slate-400">
+        {error && <p className="mt-4 text-sm text-rose-300" role="alert">{error}</p>}
+
+        {authMode !== 'unavailable' && <p className="mt-5 text-center text-xs text-slate-400">
           Already have an account?{' '}
           <Link to="/login" className="text-blue-400 hover:underline">
             Sign In
           </Link>
-        </p>
+        </p>}
       </div>
     </div>
   );

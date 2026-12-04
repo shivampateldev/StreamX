@@ -1,12 +1,16 @@
 import type { Broadcast, BroadcastStatus, Poll, StreamHealth, StreamMetric } from '@streamx/shared';
 import { freshAccessToken } from './authTokens';
-import { cognitoEnabled } from './authTokens';
+import { cognitoEnabled, invalidateCognitoSession } from './authTokens';
 import { API_BASE_URL } from './providers';
 
 const apiBase = API_BASE_URL.replace(/\/$/, '');
 
 export async function apiRequest<T>(path: string, options: RequestInit = {}, token?: string | null): Promise<T> {
   const accessToken = cognitoEnabled ? await freshAccessToken() : (token ?? await freshAccessToken());
+  if (cognitoEnabled && !accessToken) {
+    invalidateCognitoSession();
+    throw new Error('Your sign-in expired. Please sign in again.');
+  }
   const response = await fetch(`${apiBase}${path}`, {
     ...options,
     headers: {
@@ -16,6 +20,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}, tok
     },
   });
   const data = await response.json().catch(() => ({})) as { message?: string };
+  if (response.status === 401 && cognitoEnabled) invalidateCognitoSession();
   if (!response.ok) throw new Error(data.message ?? `Request failed (${response.status}).`);
   return data as T;
 }

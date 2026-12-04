@@ -4,8 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "dev:mock-ws": "node dist/websocket/mockServer.js"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@aws-sdk/client-apigatewaymanagementapi": "^3.1184.0",

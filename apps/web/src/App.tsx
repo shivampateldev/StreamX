@@ -2,7 +2,6 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { ToastProvider } from '@/components/ui/Toast';
-import { cognitoEnabled } from '@/services/authTokens';
 import { useAuth } from '@/features/auth/AuthContext';
 
 const LandingPage = lazy(() => import('@/pages/LandingPage').then((module) => ({ default: module.LandingPage })));
@@ -43,8 +42,9 @@ export function App() {
 }
 
 function PrivatePage({ children }: { children: React.ReactElement }) {
-  const { user } = useAuth();
-  return cognitoEnabled && !user ? <Navigate to="/login" replace /> : children;
+  const { user, status } = useAuth();
+  if (status === 'loading') return <div className="min-h-screen flex items-center justify-center text-sm" style={{ color: 'var(--muted)' }}>Verifying your session…</div>;
+  return status === 'authenticated' && user ? children : <Navigate to="/login" replace />;
 }
 
 export default App;

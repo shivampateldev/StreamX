@@ -256,7 +256,7 @@ export function WatchPage() {
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="text-sm font-medium text-white">{poll.question}</h3>
                         <span className="text-[11px] text-slate-400 shrink-0">
-                          {poll.totalVotes} votes
+                          {poll.totalVotes} {poll.totalVotes === 1 ? 'vote' : 'votes'}
                         </span>
                       </div>
 
