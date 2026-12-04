@@ -123,8 +123,7 @@ export function WatchPage() {
     return () => { active = false; window.clearInterval(timer); };
   }, [broadcastId, broadcast?.status]);
 
-  useEffect(() => {
-    const url = broadcast?.playbackUrl;
+
 
 
   const handleVote = async (pollId: string, optionId: string) => {
