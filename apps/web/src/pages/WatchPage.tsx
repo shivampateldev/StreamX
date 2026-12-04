@@ -40,7 +40,7 @@ export function WatchPage() {
   const [playerRetry, setPlayerRetry] = useState(0);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const playerRef = useRef<MediaPlayer | null>(null);
+
   const rtRef = useRef<RealtimeClient | null>(null);
   const peerRef = useRef<RTCPeerConnection | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -125,23 +125,7 @@ export function WatchPage() {
 
   useEffect(() => {
     const url = broadcast?.playbackUrl;
-    const video = videoRef.current;
-    if (!url || url.startsWith('mock:') || !video) return;
-    let active = true;
-    import('amazon-ivs-player').then((sdk) => {
-      if (!active) return;
-      if (!sdk.isPlayerSupported) { setPlaybackError('This browser does not support the Amazon IVS player.'); return; }
-      const player = sdk.create({
-        wasmWorker: 'https://player.live-video.net/1.58.0/amazon-ivs-wasmworker.min.js',
-        wasmBinary: 'https://player.live-video.net/1.58.0/amazon-ivs-wasmworker.min.wasm',
-      });
-      playerRef.current = player;
-      player.attachHTMLVideoElement(video);
-      player.addEventListener(sdk.PlayerEventType.ERROR, () => setPlaybackError('Playback could not start. Try again or check the broadcast connection.'));
-      player.load(url);
-    }).catch(() => setPlaybackError('The Amazon IVS player could not be loaded.'));
-    return () => { active = false; playerRef.current?.delete(); playerRef.current = null; };
-  }, [broadcast?.playbackUrl, playerRetry]);
+
 
   const handleVote = async (pollId: string, optionId: string) => {
     if (isAwsMode && !token) { navigate('/login'); return; }
