@@ -17,7 +17,8 @@
     "@aws-sdk/s3-request-presigner": "^3.1184.0",
     "@streamx/shared": "*",
     "@streamx/validation": "*",
-    "aws-jwt-verify": "^5.2.1"
+    "aws-jwt-verify": "^5.2.1",
+    "livekit-server-sdk": "^2.20.1"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.164",

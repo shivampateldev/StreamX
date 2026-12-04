@@ -12,6 +12,7 @@
   "dependencies": {
     "@aws-sdk/client-transcribe-streaming": "^3.1184.0",
     "@aws-sdk/credential-provider-cognito-identity": "^3.972.85",
+    "@livekit/components-react": "^2.9.26",
     "@streamx/aws-clients": "*",
     "@streamx/shared": "*",
     "@streamx/validation": "*",
@@ -21,6 +22,7 @@
     "clsx": "^2.1.1",
     "events": "^3.3.0",
     "framer-motion": "^12.0.0",
+    "livekit-client": "^2.26.2",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

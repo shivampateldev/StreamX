@@ -98,7 +98,7 @@ export class StreamXStack extends cdk.Stack {
       bundling: { minify: true, sourceMap: true, target: 'node20', externalModules: [] },
     });
     broadcasts.grantReadWriteData(apiHandler); polls.grantReadWriteData(apiHandler); votes.grantReadWriteData(apiHandler); metrics.grantReadData(apiHandler); connections.grantReadWriteData(apiHandler); assets.grantPut(apiHandler, 'media/*');
-    apiHandler.addToRolePolicy(new iam.PolicyStatement({ actions: ['ivs:CreateChannel', 'ivs:GetStreamKey', 'ivs:GetStream', 'ivs:StopStream'], resources: ['*'] }));
+
     apiHandler.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudwatch:GetMetricData'], resources: ['*'] }));
 
     const httpApi = new apigwv2.HttpApi(this, 'StreamXHttpApi', {
@@ -107,7 +107,7 @@ export class StreamXStack extends cdk.Stack {
     });
     const httpIntegration = new integrations.HttpLambdaIntegration('StreamXHttpIntegration', apiHandler);
     const protectedRoutes: Array<[string, apigwv2.HttpMethod]> = [
-      ['/broadcasts', apigwv2.HttpMethod.GET], ['/broadcasts', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/start', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/stop', apigwv2.HttpMethod.POST], ['/ivs/stream-key', apigwv2.HttpMethod.POST], ['/ivs/channels', apigwv2.HttpMethod.POST], ['/polls', apigwv2.HttpMethod.POST], ['/polls/{pollId}/vote', apigwv2.HttpMethod.POST], ['/polls/{pollId}/close', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/metrics', apigwv2.HttpMethod.GET],
+      ['/broadcasts', apigwv2.HttpMethod.GET], ['/broadcasts', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/start', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/stop', apigwv2.HttpMethod.POST], ['/webrtc/session', apigwv2.HttpMethod.POST], ['/polls', apigwv2.HttpMethod.POST], ['/polls/{pollId}/vote', apigwv2.HttpMethod.POST], ['/polls/{pollId}/close', apigwv2.HttpMethod.POST], ['/broadcasts/{broadcastId}/metrics', apigwv2.HttpMethod.GET],
     ];
     for (const [pathPattern, method] of protectedRoutes) httpApi.addRoutes({ path: pathPattern, methods: [method], integration: httpIntegration, authorizer });
     httpApi.addRoutes({ path: '/broadcasts/{broadcastId}', methods: [apigwv2.HttpMethod.GET], integration: httpIntegration });

@@ -107,3 +107,48 @@ describe('AWSTranscribeProvider Budget Guardrail', () => {
     await expect(transcribe.startTranscription()).rejects.toThrow('not configured for this deployment');
   });
 });
+
+import { WebRtcRoomRegistry } from '../backend/src/services/webrtcSignaling';
+
+describe('WebRtcRoomRegistry (P2P Signaling, Limits & Cleanup)', () => {
+  it('enforces broadcaster ownership and viewer permissions', () => {
+    const registry = new WebRtcRoomRegistry(4, 60_000);
+    const denied = registry.joinRoom(
+      'bc_1',
+      { connectionId: 'c1', userId: 'intruder', role: 'broadcaster' },
+      'host_1'
+    );
+    expect(denied.allowed).toBe(false);
+
+    const host = registry.joinRoom(
+      'bc_1',
+      { connectionId: 'c1', userId: 'host_1', role: 'broadcaster' },
+      'host_1'
+    );
+    expect(host.allowed).toBe(true);
+  });
+
+  it('enforces strict P2P participant limit and cleans up stale participants', () => {
+    const registry = new WebRtcRoomRegistry(2, 1000);
+    const now = 10_000;
+    expect(
+      registry.joinRoom('bc_1', { connectionId: 'c1', userId: 'host_1', role: 'broadcaster' }, 'host_1', now).allowed
+    ).toBe(true);
+    expect(
+      registry.joinRoom('bc_1', { connectionId: 'c2', userId: 'v1', role: 'viewer' }, 'host_1', now).allowed
+    ).toBe(true);
+
+    const full = registry.joinRoom('bc_1', { connectionId: 'c3', userId: 'v2', role: 'viewer' }, 'host_1', now);
+    expect(full.allowed).toBe(false);
+    expect(full.reason).toContain('P2P room limit reached');
+
+    // Advance past staleTimeoutMs (1000ms)
+    const afterCleanup = registry.joinRoom(
+      'bc_1',
+      { connectionId: 'c3', userId: 'v2', role: 'viewer' },
+      'host_1',
+      now + 2000
+    );
+    expect(afterCleanup.allowed).toBe(true);
+  });
+});

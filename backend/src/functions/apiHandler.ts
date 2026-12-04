@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { CreateChannelCommand, GetStreamCommand, GetStreamKeyCommand, IvsClient, StopStreamCommand } from '@aws-sdk/client-ivs';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -10,8 +8,6 @@ import { validateCreateBroadcast, validateCreatePoll } from '@streamx/validation
 import type { Broadcast, BroadcastStatus, Poll, StreamHealth, StreamMetric } from '@streamx/shared';
 
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
-const ivs = new IvsClient({});
-const cloudWatch = new CloudWatchClient({});
 const s3 = new S3Client({});
 const table = {
   broadcasts: process.env.BROADCASTS_TABLE ?? 'streamx-broadcasts',
@@ -67,23 +63,16 @@ async function createBroadcast(input: Record<string, unknown>, user: { userId: s
   const validation = validateCreateBroadcast(input);
   if (!validation.valid || !validation.data) throw new HttpError(400, validation.errors[0] ?? 'Invalid broadcast details.');
   const broadcastId = `bc_${randomUUID()}`;
-  const channelName = `streamx-${broadcastId.slice(-12)}`;
-  const created = await ivs.send(new CreateChannelCommand({ name: channelName, latencyMode: 'LOW', type: 'STANDARD', authorized: false, tags: { application: 'StreamX', broadcastId, ownerId: user.userId } }));
-  const channel = created.channel;
-  if (!channel?.arn || !channel.playbackUrl || !channel.ingestEndpoint || !created.streamKey?.arn) {
-    throw new Error('Amazon IVS did not return complete channel configuration.');
-  }
-  const broadcast: Broadcast & { streamKeyArn: string; channelName: string } = {
+  const roomName = `streamx-${broadcastId.slice(-12)}`;
+  const broadcast: Broadcast = {
     ...validation.data,
     broadcastId,
     hostId: user.userId,
+    ownerId: user.userId,
     hostName: user.name ?? user.email?.split('@')[0] ?? 'Broadcaster',
     status: 'READY',
-    channelArn: channel.arn,
-    playbackUrl: channel.playbackUrl,
-    ingestEndpoint: channel.ingestEndpoint,
-    streamKeyArn: created.streamKey.arn,
-    channelName,
+    provider: 'mock',
+    providerRoomName: roomName,
     createdAt: new Date().toISOString(),
   };
   await doc.send(new PutCommand({ TableName: table.broadcasts, Item: broadcast, ConditionExpression: 'attribute_not_exists(broadcastId)' }));
@@ -136,28 +125,14 @@ async function publish(message: unknown) {
 }
 
 async function metrics(broadcast: Broadcast & { channelName?: string }): Promise<StreamMetric[]> {
-  if (!broadcast.channelName) return [];
-  const end = new Date();
-  const start = new Date(end.getTime() - 60 * 60_000);
-  const result = await cloudWatch.send(new GetMetricDataCommand({
-    StartTime: start,
-    EndTime: end,
-    ScanBy: 'TimestampAscending',
-    MetricDataQueries: [{
-      Id: 'concurrentviews',
-      MetricStat: { Metric: { Namespace: 'AWS/IVS', MetricName: 'ConcurrentViews', Dimensions: [{ Name: 'Channel', Value: broadcast.channelArn! }] }, Period: 60, Stat: 'Maximum' },
-      ReturnData: true,
-    }],
+  const result = await doc.send(new QueryCommand({
+    TableName: table.metrics,
+    KeyConditionExpression: 'broadcastId = :broadcastId',
+    ExpressionAttributeValues: { ':broadcastId': broadcast.broadcastId },
+    ScanIndexForward: true,
+    Limit: 60,
   }));
-  const series = result.MetricDataResults?.find((item) => item.Id === 'concurrentviews');
-  return (series?.Timestamps ?? []).map((timestamp, index) => ({
-    broadcastId: broadcast.broadcastId,
-    timestamp: timestamp.toISOString(),
-    concurrentViewers: series?.Values?.[index] ?? 0,
-    peakViewers: Math.max(...(series?.Values ?? [0]).slice(0, index + 1)),
-    playbackErrors: null,
-    origin: 'live',
-  }));
+  return (result.Items ?? []) as StreamMetric[];
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
@@ -185,16 +160,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const { streamKeyArn: _secret, ...publicBroadcast } = broadcast;
       return response(200, publicBroadcast);
     }
-    if (method === 'POST' && route === '/ivs/stream-key') {
-      const broadcast = await ownedBroadcast(String(body.broadcastId ?? ''), userOf(event).userId);
-      if (!broadcast.streamKeyArn) throw new HttpError(409, 'No IVS stream key is configured for this broadcast.');
-      const result = await ivs.send(new GetStreamKeyCommand({ arn: broadcast.streamKeyArn }));
-      if (!result.streamKey?.value) throw new Error('IVS returned no stream key.');
-      return response(200, { streamKey: result.streamKey.value });
-    }
-    if (method === 'POST' && route === '/ivs/channels') {
-      const broadcast = await createBroadcast({ title: body.name, description: '' }, userOf(event));
-      return response(201, { channelArn: broadcast.channelArn, playbackUrl: broadcast.playbackUrl, ingestEndpoint: broadcast.ingestEndpoint, latencyMode: 'LOW', isMock: false });
+    if (method === 'POST' && route === '/webrtc/session') {
+      const caller = userOf(event);
+      const broadcastId = String(body.broadcastId ?? '');
+      const role = body.role === 'broadcaster' ? 'broadcaster' : 'viewer';
+      const broadcast = role === 'broadcaster'
+        ? await ownedBroadcast(broadcastId, caller.userId)
+        : await findBroadcast(broadcastId);
+      if (role === 'viewer' && broadcast.status === 'ENDED') {
+        throw new HttpError(409, 'This broadcast has ended.');
+      }
+      const roomName = broadcast.providerRoomName ?? `streamx-${broadcast.broadcastId.slice(-12)}`;
+      return response(200, { roomName, role, maxParticipants: Number(process.env.WEBRTC_MAX_PARTICIPANTS ?? 8) });
     }
     if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/polls')) {
       const broadcastId = pathId(event);
@@ -251,13 +228,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (status === 'LIVE' && broadcast.status === 'LIVE') throw new HttpError(409, 'This broadcast is already marked live.');
       if (status === 'ENDED' && broadcast.status !== 'LIVE') throw new HttpError(409, 'This broadcast is not live.');
       const now = new Date().toISOString();
-      if (status === 'ENDED' && broadcast.channelArn) {
-        try { await ivs.send(new StopStreamCommand({ channelArn: broadcast.channelArn })); }
-        catch (error) {
-          const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
-          if (name !== 'ChannelNotBroadcasting') throw error;
-        }
-      }
       await doc.send(new UpdateCommand({ TableName: table.broadcasts, Key: { broadcastId }, UpdateExpression: status === 'LIVE' ? 'SET #status = :status, startedAt = :now REMOVE endedAt' : 'SET #status = :status, endedAt = :now', ConditionExpression: '#status = :previous', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':status': status, ':now': now, ':previous': broadcast.status } }));
       await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status }, broadcastId });
       return response(200, { broadcastId, status });
@@ -267,15 +237,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
     if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/health')) {
       const broadcast = await findBroadcast(pathId(event));
-      let liveStream: { stream?: { state?: string; viewerCount?: number } } | undefined;
-      try { liveStream = await ivs.send(new GetStreamCommand({ channelArn: broadcast.channelArn })); }
-      catch (error) {
-        const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
-        if (name !== 'ChannelNotBroadcasting') throw error;
-      }
       const health: StreamHealth = {
-        connectionState: liveStream?.stream?.state === 'LIVE' ? 'CONNECTED' : 'DISCONNECTED',
-        viewerCount: typeof liveStream?.stream?.viewerCount === 'number' && liveStream.stream.viewerCount >= 0 ? liveStream.stream.viewerCount : null,
+        connectionState: broadcast.status === 'LIVE' ? 'CONNECTED' : 'DISCONNECTED',
+        viewerCount: null,
         broadcastState: broadcast.status,
         resolution: null,
         frameRate: null,
@@ -284,7 +248,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         reconnectionEvents: null,
         interruptions: null,
         lastUpdated: new Date().toISOString(),
-        provider: 'aws-ivs',
+        provider: 'mock',
       };
       return response(200, health);
     }

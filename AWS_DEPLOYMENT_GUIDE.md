@@ -20,15 +20,18 @@ npm run build
 ## 2. Synthesize & Deploy CDK Stack (Windows PowerShell)
 *(Using `--output "$env:TEMP\streamx-cdk-out"` avoids Windows Defender file-locking in `cdk.out`.)*
 
+> **Important — Infrastructure Region vs. IVS Control-Plane Region:**
+> Your core infrastructure (Lambda, API Gateway, Cognito, DynamoDB, S3, CloudFront) deploys to your stack region (e.g., `ap-southeast-2`). Because Amazon IVS Low-Latency Streaming does not provide a control-plane endpoint in `ap-southeast-2`, you must supply an approved IVS region via `-c ivsRegion=<APPROVED_REGION>`. The selected region must both support Amazon IVS Low-Latency Streaming and be permitted by your AWS Organizations Service Control Policies (SCPs).
+
 ```powershell
 $env:AWS_ACCESS_KEY_ID="YOUR_ACCESS_KEY"
 $env:AWS_SECRET_ACCESS_KEY="YOUR_SECRET_KEY"
-$env:AWS_DEFAULT_REGION="us-east-1"
-$env:CDK_DEFAULT_REGION="us-east-1"
+$env:AWS_DEFAULT_REGION="ap-southeast-2"
+$env:CDK_DEFAULT_REGION="ap-southeast-2"
 
 cd infrastructure\cdk
 npx cdk bootstrap --output "$env:TEMP\streamx-cdk-out"
-npx cdk deploy --output "$env:TEMP\streamx-cdk-out"
+npx cdk deploy -c ivsRegion=<APPROVED_REGION> --output "$env:TEMP\streamx-cdk-out"
 ```
 
 ---
