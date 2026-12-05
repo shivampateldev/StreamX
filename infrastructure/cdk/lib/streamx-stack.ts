@@ -9,6 +9,8 @@ import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as budgets from 'aws-cdk-lib/aws-budgets';
+import * as events from 'aws-cdk-lib/aws-events';
+import * as targets from 'aws-cdk-lib/aws-events-targets';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as nodejs from 'aws-cdk-lib/aws-lambda-nodejs';
@@ -100,6 +102,23 @@ export class StreamXStack extends cdk.Stack {
     broadcasts.grantReadWriteData(apiHandler); polls.grantReadWriteData(apiHandler); votes.grantReadWriteData(apiHandler); metrics.grantReadData(apiHandler); connections.grantReadWriteData(apiHandler); assets.grantPut(apiHandler, 'media/*');
     apiHandler.addToRolePolicy(new iam.PolicyStatement({ actions: ['ivs:CreateChannel', 'ivs:GetStreamKey', 'ivs:GetStream', 'ivs:StopStream'], resources: ['*'] }));
     apiHandler.addToRolePolicy(new iam.PolicyStatement({ actions: ['cloudwatch:GetMetricData'], resources: ['*'] }));
+    // Lets the API push poll and status updates to connected WebSocket clients.
+    wsApi.grantManageConnections(apiHandler);
+
+    // Keeps broadcast status in step with IVS when a stream drops or reconnects.
+    const ivsEventHandler = new nodejs.NodejsFunction(this, 'StreamXIvsEventHandler', {
+      entry: path.resolve(__dirname, '../../../backend/src/functions/apiHandler.ts'), handler: 'ivsEventHandler', runtime: lambda.Runtime.NODEJS_22_X,
+      timeout: cdk.Duration.seconds(20), memorySize: 256, tracing: lambda.Tracing.ACTIVE,
+      environment: { BROADCASTS_TABLE: broadcasts.tableName, CONNECTIONS_TABLE: connections.tableName, WS_PUBLISH_ENDPOINT: `https://${wsApi.apiId}.execute-api.${this.region}.amazonaws.com/prod` },
+      bundling: { minify: true, sourceMap: true, target: 'node20', externalModules: [] },
+    });
+    broadcasts.grantReadWriteData(ivsEventHandler); connections.grantReadWriteData(ivsEventHandler); wsApi.grantManageConnections(ivsEventHandler);
+    ivsEventHandler.addToRolePolicy(new iam.PolicyStatement({ actions: ['ivs:ListTagsForResource'], resources: ['*'] }));
+    new events.Rule(this, 'StreamXIvsStreamStateRule', {
+      description: 'Updates StreamX broadcast status when an IVS stream starts, ends or fails.',
+      eventPattern: { source: ['aws.ivs'], detailType: ['IVS Stream State Change'], detail: { event_name: ['Stream Start', 'Stream End', 'Stream Failure'] } },
+      targets: [new targets.LambdaFunction(ivsEventHandler, { retryAttempts: 2 })],
+    });
 
     const httpApi = new apigwv2.HttpApi(this, 'StreamXHttpApi', {
       apiName: 'streamx-api',

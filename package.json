@@ -11,7 +11,8 @@
   ],
   "scripts": {
     "dev": "npm run dev --workspace=apps/web",
-    "build": "npm run build --workspace=packages/shared && npm run build --workspace=packages/validation && npm run build --workspace=packages/video-engine && npm run build --workspace=packages/aws-clients && npm run build --workspace=backend && npm run build --workspace=infrastructure/cdk && npm run build --workspace=apps/web",
+    "build:packages": "npm run build --workspace=packages/shared && npm run build --workspace=packages/validation && npm run build --workspace=packages/video-engine && npm run build --workspace=packages/aws-clients",
+    "build": "npm run build:packages && npm run build --workspace=backend && npm run build --workspace=infrastructure/cdk && npm run build --workspace=apps/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "npm run lint --workspace=apps/web",
     "test": "vitest run",

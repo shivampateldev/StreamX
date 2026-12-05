@@ -165,6 +165,14 @@ export function StudioPage() {
     }
   }, [selectedMicId]);
 
+  // Closing or reloading the tab stops the stream, so ask before leaving while live.
+  useEffect(() => {
+    if (status !== 'LIVE') return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [status]);
+
   // Live duration timer
   useEffect(() => {
     if (status !== 'LIVE') return;
@@ -476,15 +484,16 @@ export function StudioPage() {
                 <BarChart3 className="h-3.5 w-3.5" />
                 Analytics
               </Link>
-              {status !== 'LIVE' ? (
+              {status !== 'LIVE' && (
                 <button
                   onClick={handleStartBroadcast}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 px-4 py-1.5 text-xs font-semibold text-white"
                 >
                   <Radio className="h-3.5 w-3.5" />
-                  Go Live
+                  {status === 'INTERRUPTED' ? 'Resume' : 'Go Live'}
                 </button>
-              ) : (
+              )}
+              {(status === 'LIVE' || status === 'INTERRUPTED') && (
                 <button
                   onClick={() => setConfirmEndOpen(true)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 border border-rose-500/50 hover:bg-rose-950/50 px-4 py-1.5 text-xs font-semibold text-rose-300"
