@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { CreateChannelCommand, GetStreamCommand, GetStreamKeyCommand, IvsClient, StopStreamCommand } from '@aws-sdk/client-ivs';
+import { CreateChannelCommand, GetStreamCommand, GetStreamKeyCommand, IvsClient, ListTagsForResourceCommand, StopStreamCommand } from '@aws-sdk/client-ivs';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -135,6 +135,54 @@ async function publish(message: unknown) {
   }));
 }
 
+const ENDABLE_STATUSES: BroadcastStatus[] = ['LIVE', 'INTERRUPTED'];
+
+function errorName(error: unknown): string {
+  return error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
+}
+
+/** Amazon EventBridge "IVS Stream State Change" event (only the fields used here). */
+export interface IvsStreamStateEvent {
+  resources?: string[];
+  detail?: { event_name?: string };
+}
+
+/**
+ * Keeps the stored status in step with what IVS actually sees, so a broadcast whose host
+ * closed the tab or lost connection stops showing as LIVE. A dropped stream is marked
+ * INTERRUPTED (not ENDED) so the host's reconnect, which IVS reports as "Stream Start",
+ * can return it to LIVE. READY and ENDED are never changed here: those belong to the
+ * host's explicit start and end actions.
+ */
+export async function ivsEventHandler(event: IvsStreamStateEvent): Promise<void> {
+  const channelArn = event.resources?.[0];
+  const name = event.detail?.event_name;
+  const transition: { from: BroadcastStatus; to: BroadcastStatus } | undefined =
+    name === 'Stream Start' ? { from: 'INTERRUPTED', to: 'LIVE' }
+      : name === 'Stream End' || name === 'Stream Failure' ? { from: 'LIVE', to: 'INTERRUPTED' }
+        : undefined;
+  if (!channelArn || !transition) return;
+
+  const { tags } = await ivs.send(new ListTagsForResourceCommand({ resourceArn: channelArn }));
+  const broadcastId = tags?.broadcastId;
+  if (tags?.application !== 'StreamX' || !broadcastId) return;
+
+  try {
+    await doc.send(new UpdateCommand({
+      TableName: table.broadcasts,
+      Key: { broadcastId },
+      UpdateExpression: 'SET #status = :to, statusChangedAt = :now',
+      ConditionExpression: '#status = :from AND channelArn = :channelArn',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':to': transition.to, ':from': transition.from, ':channelArn': channelArn, ':now': new Date().toISOString() },
+    }));
+  } catch (error) {
+    if (errorName(error) === 'ConditionalCheckFailedException') return;
+    throw error;
+  }
+  await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: transition.to }, broadcastId });
+}
+
 async function metrics(broadcast: Broadcast & { channelName?: string }): Promise<StreamMetric[]> {
   if (!broadcast.channelName) return [];
   const end = new Date();
@@ -249,7 +297,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const broadcast = await ownedBroadcast(broadcastId, userOf(event).userId);
       const status: BroadcastStatus = route.endsWith('/start') ? 'LIVE' : 'ENDED';
       if (status === 'LIVE' && broadcast.status === 'LIVE') throw new HttpError(409, 'This broadcast is already marked live.');
-      if (status === 'ENDED' && broadcast.status !== 'LIVE') throw new HttpError(409, 'This broadcast is not live.');
+      if (status === 'ENDED' && !ENDABLE_STATUSES.includes(broadcast.status)) throw new HttpError(409, 'This broadcast is not live.');
       const now = new Date().toISOString();
       if (status === 'ENDED' && broadcast.channelArn) {
         try { await ivs.send(new StopStreamCommand({ channelArn: broadcast.channelArn })); }
@@ -258,7 +306,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           if (name !== 'ChannelNotBroadcasting') throw error;
         }
       }
-      await doc.send(new UpdateCommand({ TableName: table.broadcasts, Key: { broadcastId }, UpdateExpression: status === 'LIVE' ? 'SET #status = :status, startedAt = :now REMOVE endedAt' : 'SET #status = :status, endedAt = :now', ConditionExpression: '#status = :previous', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':status': status, ':now': now, ':previous': broadcast.status } }));
+      // Stopping the stream makes IVS emit "Stream End", which can mark the broadcast
+      // INTERRUPTED before this write lands, so ending accepts either live state.
+      try {
+        await doc.send(new UpdateCommand(status === 'LIVE'
+          ? { TableName: table.broadcasts, Key: { broadcastId }, UpdateExpression: 'SET #status = :status, startedAt = :now REMOVE endedAt', ConditionExpression: '#status = :previous', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':status': status, ':now': now, ':previous': broadcast.status } }
+          : { TableName: table.broadcasts, Key: { broadcastId }, UpdateExpression: 'SET #status = :status, endedAt = :now', ConditionExpression: '#status IN (:live, :interrupted)', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':status': status, ':now': now, ':live': 'LIVE', ':interrupted': 'INTERRUPTED' } }));
+      } catch (error) {
+        if (errorName(error) !== 'ConditionalCheckFailedException') throw error;
+        // An IVS stream event may have moved the status first; if it already reached
+        // the requested state, the host's action has succeeded.
+        if ((await findBroadcast(broadcastId)).status !== status) throw new HttpError(409, 'The broadcast status changed. Reload and try again.');
+      }
       await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status }, broadcastId });
       return response(200, { broadcastId, status });
     }
