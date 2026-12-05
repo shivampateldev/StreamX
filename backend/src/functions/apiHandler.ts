@@ -220,7 +220,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       try {
         await doc.send(new TransactWriteCommand({ TransactItems: [
           { Put: { TableName: table.votes, Item: { pollId, userId: user.userId, optionId, votedAt: now }, ConditionExpression: 'attribute_not_exists(pollId) AND attribute_not_exists(userId)' } },
-          { Update: { TableName: table.polls, Key: { pollId }, UpdateExpression: `SET totalVotes = totalVotes + :one, options[${optionIndex}].votes = options[${optionIndex}].votes + :one`, ConditionExpression: '#status = :active AND options[${optionIndex}].id = :optionId', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':one': 1, ':active': 'ACTIVE', ':optionId': optionId } } },
+          { Update: { TableName: table.polls, Key: { pollId }, UpdateExpression: `SET totalVotes = totalVotes + :one, options[${optionIndex}].votes = options[${optionIndex}].votes + :one`, ConditionExpression: `#status = :active AND options[${optionIndex}].id = :optionId`, ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':one': 1, ':active': 'ACTIVE', ':optionId': optionId } } },
         ] }));
       } catch (error) {
         const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
