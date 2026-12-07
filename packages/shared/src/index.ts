@@ -18,7 +18,8 @@ export type BroadcastStatus =
 
 export interface Broadcast {
   broadcastId: string;
-  hostId: string;
+  /** Omitted from the public (viewer) view of a broadcast. */
+  hostId?: string;
   hostName?: string;
   title: string;
   description: string;
@@ -76,6 +77,18 @@ export interface StreamMetric {
   peakViewers: number;
   playbackErrors: number | null;
   origin: MetricOrigin;
+  /** Average ingest video bitrate (kbps) for the minute, from CloudWatch. */
+  ingestBitrateKbps?: number | null;
+  /** Average ingest frame rate for the minute, from CloudWatch. */
+  ingestFramerate?: number | null;
+}
+
+/** A saved (final) caption line. */
+export interface TranscriptLine {
+  broadcastId: string;
+  timestamp: string;
+  text: string;
+  language?: string;
 }
 
 export interface TranscriptSegment {
@@ -125,9 +138,29 @@ export interface StreamHealth {
   interruptions: number | null;
   lastUpdated: string;
   provider: 'mock' | 'aws-ivs';
+  /** Encoder target bitrate (kbps) reported by Amazon IVS for the current session. */
+  bitrateKbps?: number | null;
+  /** Amazon IVS ingest health: STARVING means the encoder is not sending enough data. */
+  ingestHealth?: 'HEALTHY' | 'STARVING' | 'UNKNOWN' | null;
 }
 
+/** A live chat message. `messageId` sorts by time (`<ISO time>#<random>`). */
+export interface ChatMessage {
+  messageId: string;
+  broadcastId: string;
+  userName: string;
+  isHost: boolean;
+  text: string;
+  sentAt: string;
+}
+
+export const CHAT_MAX_LENGTH = 300;
+
 export type WebSocketMessage =
+  | { type: 'CHAT_SEND'; payload: { broadcastId: string; text: string } }
+  | { type: 'CHAT_MESSAGE'; payload: ChatMessage }
+  | { type: 'CHAT_DELETED'; payload: { broadcastId: string; messageId: string } }
+  | { type: 'CHAT_ERROR'; payload: { message: string } }
   | { type: 'POLL_CREATED'; payload: Poll }
   | { type: 'POLL_UPDATED'; payload: Poll }
   | { type: 'POLL_CLOSED'; payload: Poll }

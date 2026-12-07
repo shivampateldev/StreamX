@@ -48,6 +48,11 @@ export class CanvasCompositor {
     this.ctx = ctx;
   }
 
+  /** Updates the title drawn on the "starting soon" scene (e.g. once the broadcast loads). */
+  public setBrandTitle(title: string): void {
+    this.brandTitle = title;
+  }
+
   public getCanvas(): HTMLCanvasElement {
     return this.canvas;
   }

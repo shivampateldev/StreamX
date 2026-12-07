@@ -47,7 +47,8 @@ function userFromVerifiedTokens(profile: Record<string, unknown>, idToken: strin
     userId: claims.sub,
     email: profile.email,
     name: typeof profile.name === 'string' ? profile.name : profile.email.split('@')[0],
-    role: 'broadcaster',
+    // Display only: the API checks group membership itself on every admin request.
+    role: Array.isArray(claims['cognito:groups']) && (claims['cognito:groups'] as unknown[]).includes('admins') ? 'admin' : 'broadcaster',
     createdAt: typeof claims.auth_time === 'number' ? new Date(claims.auth_time * 1000).toISOString() : new Date().toISOString(),
   };
 }
@@ -188,4 +189,18 @@ export async function revokeCognitoRefreshToken(): Promise<void> {
     body: new URLSearchParams({ token: refreshToken, client_id: cognitoConfig.clientId! }),
     keepalive: true,
   });
+}
+
+const RETURN_PATH_KEY = 'streamx_return_to';
+
+/** Remembers an in-app page (such as a watch page) to return to after signing in. */
+export function rememberReturnPath(path: string) {
+  if (path.startsWith('/') && !path.startsWith('//')) sessionStorage.setItem(RETURN_PATH_KEY, path);
+}
+
+/** The remembered page, once, or the dashboard. Only same-site paths are honoured. */
+export function takeReturnPath(): string {
+  const path = sessionStorage.getItem(RETURN_PATH_KEY);
+  sessionStorage.removeItem(RETURN_PATH_KEY);
+  return path && path.startsWith('/') && !path.startsWith('//') ? path : '/dashboard';
 }

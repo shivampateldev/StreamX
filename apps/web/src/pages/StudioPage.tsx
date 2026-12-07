@@ -31,6 +31,7 @@ import { useToast } from '@/components/ui/Toast';
 import { useAuth } from '@/features/auth/AuthContext';
 import { ivsProvider, transcribeProvider, TRANSCRIBE_READY, WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
+import { ChatPanel } from '@/features/chat/ChatPanel';
 import { isAwsMode, getBroadcastData, getHealthData, listPollsData, savePollData, updateBroadcastStatusData, createPollData, closePollData } from '@/services/productData';
 import { getStreamKeyRemote } from '@/services/apiClient';
 import { IVSPublisher } from '@/services/ivsPublisher';
@@ -91,6 +92,9 @@ export function StudioPage() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const realtimeRef = useRef<RealtimeClient | null>(null);
+  /** Object URL of the uploaded video, released when replaced or when the studio closes. */
+  const mediaUrlRef = useRef<string | null>(null);
+  const [realtime, setRealtime] = useState<RealtimeClient | null>(null);
   const publisherRef = useRef<IVSPublisher | null>(null);
 
   useEffect(() => {
@@ -136,20 +140,28 @@ export function StudioPage() {
       }
     });
     realtimeRef.current = rt;
+    setRealtime(rt);
 
     return () => {
+      setRealtime(null);
       unsub();
       rt.disconnect();
       publisherRef.current?.destroy();
       publisherRef.current = null;
       void transcribeProvider.stopTranscription();
       compositor.stop();
+      if (mediaUrlRef.current) { URL.revokeObjectURL(mediaUrlRef.current); mediaUrlRef.current = null; }
       audioAnalyzerRef.current?.detach();
       camStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
       micStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, [broadcastId, token]);
+
+  // The compositor is created before the broadcast loads, so give it the real title once known.
+  useEffect(() => {
+    if (broadcast?.title) compositorRef.current?.setBrandTitle(broadcast.title);
+  }, [broadcast?.title]);
 
   // Enumerate microphones
   useEffect(() => {
@@ -287,7 +299,10 @@ export function StudioPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
+    if (mediaUrlRef.current) URL.revokeObjectURL(mediaUrlRef.current);
+    mediaUrlRef.current = null;
     if (file.type.startsWith('video/')) {
+      mediaUrlRef.current = url;
       const video = document.createElement('video');
       video.src = url;
       video.loop = true;
@@ -300,22 +315,28 @@ export function StudioPage() {
       const img = new Image();
       img.src = url;
       img.onload = () => {
+        // A decoded image keeps drawing without its URL.
+        URL.revokeObjectURL(url);
         compositorRef.current?.updateSources({ mediaImage: img, mediaVideo: null });
         switchScene('media');
         pushToast(`Loaded image: ${file.name}`, 'success');
       };
+    } else {
+      URL.revokeObjectURL(url);
+      pushToast('Choose a video or image file.', 'error');
     }
   };
 
   const handleStartBroadcast = async () => {
     try {
       if (isAwsMode) {
-        if (!broadcast?.channelArn || !broadcast.ingestEndpoint) throw new Error('This broadcast has no Amazon IVS channel configured.');
+        // The ingest server is returned only to the owner, together with the stream key.
         const key = await getStreamKeyRemote(broadcastId, token);
+        if (!key.ingestEndpoint) throw new Error('This broadcast has no Amazon IVS channel configured.');
         const program = compositorRef.current?.start();
         if (!program) throw new Error('The program preview is not ready.');
         publisherRef.current?.destroy();
-        publisherRef.current = await IVSPublisher.create(broadcast.ingestEndpoint, program, audioAnalyzerRef.current, (state) => {
+        publisherRef.current = await IVSPublisher.create(key.ingestEndpoint, program, audioAnalyzerRef.current, (state) => {
           const mapped = state === 'connected' ? 'CONNECTED' : state === 'connecting' ? 'CONNECTING' : state === 'failed' ? 'ERROR' : state === 'disconnected' ? 'RECONNECTING' : 'DISCONNECTED';
           setHealth((previous) => ({ ...previous, connectionState: mapped, lastUpdated: new Date().toISOString() }));
         }, (message) => pushToast(message, 'error'));
@@ -468,9 +489,13 @@ export function StudioPage() {
 
             <div className="flex items-center gap-2">
               <button
-                onClick={() => {
-                  navigator.clipboard.writeText(`${window.location.origin}/watch/${broadcastId}`);
-                  pushToast('Viewer link copied', 'success');
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(`${window.location.origin}/watch/${broadcastId}`);
+                    pushToast('Viewer link copied', 'success');
+                  } catch {
+                    pushToast('Could not copy the link. Copy it from the address bar instead.', 'error');
+                  }
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 hover:bg-slate-800 px-3 py-1.5 text-xs text-slate-200"
               >
@@ -687,6 +712,22 @@ export function StudioPage() {
                   {health.resolution ?? 'Unavailable'} {health.frameRate ? `@ ${health.frameRate}fps` : ''}
                 </div>
               </div>
+              <div className="rounded-lg bg-[#07090e] p-2.5 border border-slate-800/80">
+                <div className="text-slate-400">Bitrate</div>
+                <div className="font-semibold text-white mt-0.5">{health.bitrateKbps ? `${health.bitrateKbps} kbps` : 'Unavailable'}</div>
+              </div>
+              <div className="rounded-lg bg-[#07090e] p-2.5 border border-slate-800/80">
+                <div className="text-slate-400">Viewers</div>
+                <div className="font-semibold text-white mt-0.5">{health.viewerCount ?? '—'}</div>
+              </div>
+              <div className="rounded-lg bg-[#07090e] p-2.5 border border-slate-800/80">
+                <div className="text-slate-400">Ingest</div>
+                <div className={`font-semibold mt-0.5 ${health.ingestHealth === 'STARVING' ? 'text-amber-400' : 'text-white'}`}>{health.ingestHealth === 'STARVING' ? 'Weak signal' : health.ingestHealth === 'HEALTHY' ? 'Healthy' : 'Unknown'}</div>
+              </div>
+              <div className="rounded-lg bg-[#07090e] p-2.5 border border-slate-800/80">
+                <div className="text-slate-400">Interruptions</div>
+                <div className="font-semibold text-white mt-0.5">{health.interruptions ?? '—'}</div>
+              </div>
             </div>
           </div>
 
@@ -713,6 +754,8 @@ export function StudioPage() {
               {captionsEnabled ? 'Disable' : 'Enable'}
             </button>
           </div>
+
+          <ChatPanel broadcastId={broadcastId} client={realtime} token={token} userName={user?.name} isHost canModerate />
 
           {/* Live Polls */}
           <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-4 flex-1 flex flex-col">

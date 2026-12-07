@@ -31,7 +31,7 @@ export function App() {
             <Route path="/watch/:broadcastId" element={<WatchPage />} />
             <Route path="/analytics/:broadcastId" element={<PrivatePage><AnalyticsPage /></PrivatePage>} />
             <Route path="/settings" element={<PrivatePage><SettingsPage /></PrivatePage>} />
-            <Route path="/admin" element={<PrivatePage><AdminPage /></PrivatePage>} />
+            <Route path="/admin" element={<PrivatePage adminOnly><AdminPage /></PrivatePage>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </Suspense>
@@ -41,10 +41,12 @@ export function App() {
   );
 }
 
-function PrivatePage({ children }: { children: React.ReactElement }) {
+function PrivatePage({ children, adminOnly = false }: { children: React.ReactElement; adminOnly?: boolean }) {
   const { user, status } = useAuth();
   if (status === 'loading') return <div className="min-h-screen flex items-center justify-center text-sm" style={{ color: 'var(--muted)' }}>Verifying your session…</div>;
-  return status === 'authenticated' && user ? children : <Navigate to="/login" replace />;
+  if (status !== 'authenticated' || !user) return <Navigate to="/login" replace />;
+  if (adminOnly && user.role !== 'admin') return <Navigate to="/dashboard" replace />;
+  return children;
 }
 
 export default App;

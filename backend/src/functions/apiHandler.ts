@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { CloudWatchClient, GetMetricDataCommand } from '@aws-sdk/client-cloudwatch';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { CreateChannelCommand, GetStreamCommand, GetStreamKeyCommand, IvsClient, ListTagsForResourceCommand, StopStreamCommand } from '@aws-sdk/client-ivs';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CreateChannelCommand, DeleteChannelCommand, GetStreamCommand, GetStreamKeyCommand, GetStreamSessionCommand, IvsClient, ListTagsForResourceCommand, StopStreamCommand } from '@aws-sdk/client-ivs';
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchWriteCommand, DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand, ScanCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { validateCreateBroadcast, validateCreatePoll } from '@streamx/validation';
-import type { Broadcast, BroadcastStatus, Poll, StreamHealth, StreamMetric } from '@streamx/shared';
+import type { Broadcast, BroadcastStatus, ChatMessage, Poll, StreamHealth, StreamMetric, TranscriptLine } from '@streamx/shared';
 
 const doc = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } });
 const ivs = new IvsClient({});
@@ -17,7 +17,8 @@ const table = {
   broadcasts: process.env.BROADCASTS_TABLE ?? 'streamx-broadcasts',
   polls: process.env.POLLS_TABLE ?? 'streamx-polls',
   votes: process.env.VOTES_TABLE ?? 'streamx-votes',
-  metrics: process.env.METRICS_TABLE ?? 'streamx-stream-metrics',
+  chat: process.env.CHAT_TABLE ?? 'streamx-chat',
+  transcripts: process.env.TRANSCRIPTS_TABLE ?? 'streamx-transcripts',
 };
 
 class HttpError extends Error {
@@ -38,11 +39,93 @@ function bodyOf(event: APIGatewayProxyEventV2): Record<string, unknown> {
   } catch { throw new HttpError(400, 'Request body must be a JSON object.'); }
 }
 
+function claimsOf(event: APIGatewayProxyEventV2): Record<string, unknown> | undefined {
+  return (event.requestContext as typeof event.requestContext & { authorizer?: { jwt?: { claims?: Record<string, unknown> } } }).authorizer?.jwt?.claims;
+}
+
 function userOf(event: APIGatewayProxyEventV2): { userId: string; email?: string; name?: string } {
-  const claims = (event.requestContext as typeof event.requestContext & { authorizer?: { jwt?: { claims?: Record<string, unknown> } } }).authorizer?.jwt?.claims;
+  const claims = claimsOf(event);
   const userId = claims?.sub;
   if (typeof userId !== 'string' || !userId) throw new HttpError(401, 'Sign in to continue.');
   return { userId, email: typeof claims?.email === 'string' ? claims.email : undefined, name: typeof claims?.name === 'string' ? claims.name : undefined };
+}
+
+export const ADMIN_GROUP = 'admins';
+
+/**
+ * Cognito puts group membership in the `cognito:groups` claim. The HTTP API authorizer
+ * passes array claims as a string such as "[admins editors]", so both forms are accepted.
+ */
+export function groupsOf(event: APIGatewayProxyEventV2): string[] {
+  const raw = claimsOf(event)?.['cognito:groups'];
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw !== 'string') return [];
+  return raw.replace(/^\[|\]$/g, '').split(/[\s,]+/).map((group) => group.replace(/^"|"$/g, '')).filter(Boolean);
+}
+
+function requireAdmin(event: APIGatewayProxyEventV2): string {
+  const { userId } = userOf(event);
+  if (!groupsOf(event).includes(ADMIN_GROUP)) throw new HttpError(403, 'Administrator access is required.');
+  return userId;
+}
+
+/**
+ * Access tokens carry no name or email, so the display name comes from Cognito's userInfo
+ * endpoint (allowed by the openid scope). Falls back quietly if it is unreachable.
+ */
+async function profileOf(event: APIGatewayProxyEventV2): Promise<{ userId: string; email?: string; name?: string }> {
+  const user = userOf(event);
+  const domain = process.env.COGNITO_DOMAIN;
+  const authorization = Object.entries(event.headers ?? {}).find(([name]) => name.toLowerCase() === 'authorization')?.[1];
+  if (!domain || !authorization) return user;
+  try {
+    const response = await fetch(`${domain.replace(/\/+$/, '')}/oauth2/userInfo`, { headers: { authorization }, signal: AbortSignal.timeout(3000) });
+    if (!response.ok) return user;
+    const profile = await response.json() as { sub?: string; email?: string; name?: string };
+    if (profile.sub !== user.userId) return user;
+    return { userId: user.userId, email: profile.email ?? user.email, name: profile.name ?? user.name };
+  } catch {
+    return user;
+  }
+}
+
+export const CHAT_HISTORY_LIMIT = 50;
+
+/** The latest chat messages, oldest first, without the senders' account IDs. */
+async function recentChat(broadcastId: string): Promise<ChatMessage[]> {
+  const result = await doc.send(new QueryCommand({ TableName: table.chat, KeyConditionExpression: 'broadcastId = :broadcastId', ExpressionAttributeValues: { ':broadcastId': broadcastId }, ScanIndexForward: false, Limit: CHAT_HISTORY_LIMIT }));
+  return (result.Items ?? []).reverse().map((item) => ({
+    messageId: String(item.messageId), broadcastId: String(item.broadcastId), userName: String(item.userName ?? 'Viewer'),
+    isHost: Boolean(item.isHost), text: String(item.text ?? ''), sentAt: String(item.sentAt),
+  }));
+}
+
+async function listAllBroadcasts(): Promise<Broadcast[]> {
+  const items: StoredBroadcast[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = await doc.send(new ScanCommand({ TableName: table.broadcasts, ExclusiveStartKey: startKey, Limit: 200 }));
+    items.push(...((page.Items ?? []) as StoredBroadcast[]));
+    startKey = page.LastEvaluatedKey;
+  } while (startKey && items.length < 1000);
+  return items.map(ownerView).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+/** Ends any live or interrupted broadcast: stops its IVS stream and marks it ENDED. */
+async function forceEndBroadcast(broadcastId: string) {
+  const broadcast = await findBroadcast(broadcastId);
+  if (!ENDABLE_STATUSES.includes(broadcast.status)) throw new HttpError(409, 'This broadcast is not live.');
+  if (broadcast.channelArn) {
+    try { await ivs.send(new StopStreamCommand({ channelArn: broadcast.channelArn })); }
+    catch (error) { if (errorName(error) !== 'ChannelNotBroadcasting') throw error; }
+  }
+  try {
+    await doc.send(new UpdateCommand({ TableName: table.broadcasts, Key: { broadcastId }, UpdateExpression: 'SET #status = :ended, endedAt = :now, endedBy = :admin', ConditionExpression: '#status IN (:live, :interrupted)', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':ended': 'ENDED', ':now': new Date().toISOString(), ':admin': 'administrator', ':live': 'LIVE', ':interrupted': 'INTERRUPTED' } }));
+  } catch (error) {
+    if (errorName(error) !== 'ConditionalCheckFailedException') throw error;
+  }
+  await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: 'ENDED' }, broadcastId });
+  return { broadcastId, status: 'ENDED' as const };
 }
 
 function pathId(event: APIGatewayProxyEventV2): string {
@@ -51,10 +134,24 @@ function pathId(event: APIGatewayProxyEventV2): string {
   return id;
 }
 
-async function findBroadcast(broadcastId: string): Promise<Broadcast & { streamKeyArn?: string; channelName?: string }> {
+type StoredBroadcast = Broadcast & { streamKeyArn?: string; channelName?: string };
+
+async function findBroadcast(broadcastId: string): Promise<StoredBroadcast> {
   const result = await doc.send(new GetCommand({ TableName: table.broadcasts, Key: { broadcastId }, ConsistentRead: true }));
   if (!result.Item) throw new HttpError(404, 'Broadcast not found.');
-  return result.Item as Broadcast & { streamKeyArn?: string; channelName?: string };
+  return result.Item as StoredBroadcast;
+}
+
+/** What anyone with a viewer link may see: no host account ID, ingest server or channel details. */
+function publicView(broadcast: StoredBroadcast): Broadcast {
+  const { broadcastId, hostName, title, description, thumbnailUrl, status, playbackUrl, createdAt, startedAt, endedAt } = broadcast;
+  return { broadcastId, hostName, title, description, thumbnailUrl, status, playbackUrl, createdAt, startedAt, endedAt };
+}
+
+/** What the broadcast's owner sees: everything except the stream key's ARN. */
+function ownerView(broadcast: StoredBroadcast): Broadcast {
+  const { streamKeyArn: _streamKeyArn, ...rest } = broadcast;
+  return rest;
 }
 
 async function ownedBroadcast(broadcastId: string, userId: string) {
@@ -63,9 +160,25 @@ async function ownedBroadcast(broadcastId: string, userId: string) {
   return broadcast;
 }
 
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+
+/** Each broadcast owns an IVS channel, so unfinished broadcasts per account are capped. */
+export const maxOpenBroadcasts = () => Math.max(1, Number(process.env.MAX_OPEN_BROADCASTS ?? 5) || 5);
+
+async function countOpenBroadcasts(userId: string): Promise<number> {
+  const result = await doc.send(new QueryCommand({ TableName: table.broadcasts, IndexName: 'hostId-index', KeyConditionExpression: 'hostId = :hostId', FilterExpression: '#status <> :ended', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':hostId': userId, ':ended': 'ENDED' }, Select: 'COUNT' }));
+  return result.Count ?? 0;
+}
+
 async function createBroadcast(input: Record<string, unknown>, user: { userId: string; email?: string; name?: string }) {
   const validation = validateCreateBroadcast(input);
   if (!validation.valid || !validation.data) throw new HttpError(400, validation.errors[0] ?? 'Invalid broadcast details.');
+  // In AWS mode a thumbnail can only be the user's own upload, so it cannot point anywhere else.
+  const ownMedia = `${process.env.MEDIA_CDN_URL}/media/${user.userId}/`;
+  if (validation.data.thumbnailUrl && (!process.env.MEDIA_CDN_URL || !validation.data.thumbnailUrl.startsWith(ownMedia) || validation.data.thumbnailUrl.includes('..'))) throw new HttpError(400, 'The thumbnail must be an image you uploaded.');
+  const limit = maxOpenBroadcasts();
+  if (await countOpenBroadcasts(user.userId) >= limit) throw new HttpError(429, `You can have at most ${limit} broadcasts that are not ended. End or delete one first.`);
   const broadcastId = `bc_${randomUUID()}`;
   const channelName = `streamx-${broadcastId.slice(-12)}`;
   const created = await ivs.send(new CreateChannelCommand({ name: channelName, latencyMode: 'LOW', type: 'STANDARD', authorized: false, tags: { application: 'StreamX', broadcastId, ownerId: user.userId } }));
@@ -88,6 +201,54 @@ async function createBroadcast(input: Record<string, unknown>, user: { userId: s
   };
   await doc.send(new PutCommand({ TableName: table.broadcasts, Item: broadcast, ConditionExpression: 'attribute_not_exists(broadcastId)' }));
   return broadcast;
+}
+
+async function deleteKeys(tableName: string, keys: Array<Record<string, unknown>>) {
+  for (let index = 0; index < keys.length; index += 25) {
+    let pending: Array<{ DeleteRequest: { Key: Record<string, unknown> } }> = keys.slice(index, index + 25).map((Key) => ({ DeleteRequest: { Key } }));
+    for (let attempt = 0; pending.length && attempt < 5; attempt += 1) {
+      const result = await doc.send(new BatchWriteCommand({ RequestItems: { [tableName]: pending } }));
+      pending = (result.UnprocessedItems?.[tableName] ?? []) as typeof pending;
+    }
+    if (pending.length) throw new Error('DynamoDB did not finish deleting broadcast data.');
+  }
+}
+
+/** Deletes every item of a broadcast from a table keyed by broadcastId plus a sort key. */
+async function deletePartition(tableName: string, broadcastId: string, sortKey: string) {
+  let start: Record<string, unknown> | undefined;
+  do {
+    const page = await doc.send(new QueryCommand({ TableName: tableName, KeyConditionExpression: 'broadcastId = :broadcastId', ExpressionAttributeValues: { ':broadcastId': broadcastId }, ProjectionExpression: '#pk, #sk', ExpressionAttributeNames: { '#pk': 'broadcastId', '#sk': sortKey }, ExclusiveStartKey: start }));
+    await deleteKeys(tableName, (page.Items ?? []).map((item) => ({ broadcastId: item.broadcastId, [sortKey]: item[sortKey] })));
+    start = page.LastEvaluatedKey;
+  } while (start);
+}
+
+async function deleteBroadcast(broadcastId: string, userId: string) {
+  const broadcast = await ownedBroadcast(broadcastId, userId);
+  if (ENDABLE_STATUSES.includes(broadcast.status)) throw new HttpError(409, 'End the broadcast before deleting it.');
+  if (broadcast.channelArn) {
+    try { await ivs.send(new DeleteChannelCommand({ arn: broadcast.channelArn })); }
+    catch (error) {
+      const name = errorName(error);
+      if (name === 'ConflictException') throw new HttpError(409, 'Amazon IVS reports this channel is still streaming. Stop the stream first.');
+      if (name !== 'ResourceNotFoundException') throw error;
+    }
+  }
+  const polls = await listPolls(broadcastId);
+  for (const poll of polls) {
+    const votes = await doc.send(new QueryCommand({ TableName: table.votes, KeyConditionExpression: 'pollId = :pollId', ExpressionAttributeValues: { ':pollId': poll.pollId }, ProjectionExpression: 'pollId, userId' }));
+    await deleteKeys(table.votes, (votes.Items ?? []).map((vote) => ({ pollId: vote.pollId, userId: vote.userId })));
+  }
+  await deleteKeys(table.polls, polls.map((poll) => ({ pollId: poll.pollId })));
+  await deletePartition(table.chat, broadcastId, 'messageId');
+  await deletePartition(table.transcripts, broadcastId, 'timestamp');
+  const mediaPrefix = `${process.env.MEDIA_CDN_URL}/media/${userId}/`;
+  if (process.env.MEDIA_BUCKET && broadcast.thumbnailUrl?.startsWith(mediaPrefix)) {
+    await s3.send(new DeleteObjectCommand({ Bucket: process.env.MEDIA_BUCKET, Key: broadcast.thumbnailUrl.slice(`${process.env.MEDIA_CDN_URL}/`.length) }));
+  }
+  await doc.send(new DeleteCommand({ TableName: table.broadcasts, Key: { broadcastId }, ConditionExpression: 'hostId = :hostId', ExpressionAttributeValues: { ':hostId': userId } }));
+  await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: 'ENDED' }, broadcastId });
 }
 
 async function listBroadcasts(userId: string) {
@@ -171,10 +332,11 @@ export async function ivsEventHandler(event: IvsStreamStateEvent): Promise<void>
     await doc.send(new UpdateCommand({
       TableName: table.broadcasts,
       Key: { broadcastId },
-      UpdateExpression: 'SET #status = :to, statusChangedAt = :now',
+      // Counts drops and recoveries for the stream health panel.
+      UpdateExpression: `SET #status = :to, statusChangedAt = :now ADD ${transition.to === 'INTERRUPTED' ? 'interruptions' : 'reconnections'} :one`,
       ConditionExpression: '#status = :from AND channelArn = :channelArn',
       ExpressionAttributeNames: { '#status': 'status' },
-      ExpressionAttributeValues: { ':to': transition.to, ':from': transition.from, ':channelArn': channelArn, ':now': new Date().toISOString() },
+      ExpressionAttributeValues: { ':to': transition.to, ':from': transition.from, ':channelArn': channelArn, ':now': new Date().toISOString(), ':one': 1 },
     }));
   } catch (error) {
     if (errorName(error) === 'ConditionalCheckFailedException') return;
@@ -183,29 +345,99 @@ export async function ivsEventHandler(event: IvsStreamStateEvent): Promise<void>
   await publish({ type: 'BROADCAST_STATUS', payload: { broadcastId, status: transition.to }, broadcastId });
 }
 
-async function metrics(broadcast: Broadcast & { channelName?: string }): Promise<StreamMetric[]> {
-  if (!broadcast.channelName) return [];
+/**
+ * The AWS docs disagree on whether IVS channel metrics use the channel ARN or its resource
+ * ID as the Channel dimension, so each metric is requested both ways and whichever form has
+ * data is used.
+ */
+const IVS_METRICS = [
+  { key: 'views', name: 'ConcurrentViews', stat: 'Maximum' },
+  { key: 'bitrate', name: 'IngestVideoBitrate', stat: 'Average' },
+  { key: 'framerate', name: 'IngestFramerate', stat: 'Average' },
+] as const;
+
+async function metrics(broadcast: StoredBroadcast): Promise<StreamMetric[]> {
+  if (!broadcast.channelArn) return [];
   const end = new Date();
-  const start = new Date(end.getTime() - 60 * 60_000);
+  // Covers the broadcast from its start (up to 6 hours back) so a finished show still has a chart.
+  const startedAt = broadcast.startedAt ? new Date(broadcast.startedAt).getTime() : end.getTime() - 60 * 60_000;
+  const start = new Date(Math.max(startedAt - 5 * 60_000, end.getTime() - 6 * 60 * 60_000));
+  const endedAt = broadcast.endedAt ? new Date(new Date(broadcast.endedAt).getTime() + 5 * 60_000) : end;
+  const dimensions = { arn: broadcast.channelArn, id: broadcast.channelArn.split('/').pop() ?? broadcast.channelArn };
   const result = await cloudWatch.send(new GetMetricDataCommand({
     StartTime: start,
-    EndTime: end,
+    EndTime: endedAt < end ? endedAt : end,
     ScanBy: 'TimestampAscending',
-    MetricDataQueries: [{
-      Id: 'concurrentviews',
-      MetricStat: { Metric: { Namespace: 'AWS/IVS', MetricName: 'ConcurrentViews', Dimensions: [{ Name: 'Channel', Value: broadcast.channelArn! }] }, Period: 60, Stat: 'Maximum' },
+    MetricDataQueries: IVS_METRICS.flatMap((metric) => Object.entries(dimensions).map(([form, value]) => ({
+      Id: `${metric.key}_${form}`,
+      MetricStat: { Metric: { Namespace: 'AWS/IVS', MetricName: metric.name, Dimensions: [{ Name: 'Channel', Value: value }] }, Period: 60, Stat: metric.stat },
       ReturnData: true,
-    }],
+    }))),
   }));
-  const series = result.MetricDataResults?.find((item) => item.Id === 'concurrentviews');
-  return (series?.Timestamps ?? []).map((timestamp, index) => ({
-    broadcastId: broadcast.broadcastId,
-    timestamp: timestamp.toISOString(),
-    concurrentViewers: series?.Values?.[index] ?? 0,
-    peakViewers: Math.max(...(series?.Values ?? [0]).slice(0, index + 1)),
-    playbackErrors: null,
-    origin: 'live',
-  }));
+  const series = (key: string) => {
+    const forms = ['arn', 'id'].map((form) => result.MetricDataResults?.find((item) => item.Id === `${key}_${form}`));
+    const found = forms.find((item) => item?.Timestamps?.length) ?? forms[0];
+    return new Map((found?.Timestamps ?? []).map((timestamp, index) => [timestamp.toISOString(), found?.Values?.[index] ?? 0]));
+  };
+  const views = series('views');
+  const bitrate = series('bitrate');
+  const framerate = series('framerate');
+  const timestamps = [...new Set([...views.keys(), ...bitrate.keys(), ...framerate.keys()])].sort();
+  let peak = 0;
+  return timestamps.map((timestamp) => {
+    const concurrentViewers = views.get(timestamp) ?? 0;
+    peak = Math.max(peak, concurrentViewers);
+    const bits = bitrate.get(timestamp);
+    const fps = framerate.get(timestamp);
+    return {
+      broadcastId: broadcast.broadcastId,
+      timestamp,
+      concurrentViewers,
+      peakViewers: peak,
+      playbackErrors: null,
+      origin: 'live' as const,
+      ingestBitrateKbps: bits === undefined ? null : Math.round(bits / 1000),
+      ingestFramerate: fps === undefined ? null : Math.round(fps * 10) / 10,
+    };
+  });
+}
+
+/** Saved caption lines, oldest first (up to 5,000 lines). */
+async function transcript(broadcastId: string): Promise<TranscriptLine[]> {
+  const lines: TranscriptLine[] = [];
+  let start: Record<string, unknown> | undefined;
+  do {
+    const page = await doc.send(new QueryCommand({ TableName: table.transcripts, KeyConditionExpression: 'broadcastId = :broadcastId', ExpressionAttributeValues: { ':broadcastId': broadcastId }, ExclusiveStartKey: start }));
+    for (const item of page.Items ?? []) lines.push({ broadcastId, timestamp: String(item.spokenAt ?? item.timestamp), text: String(item.text ?? ''), language: item.language ? String(item.language) : undefined });
+    start = page.LastEvaluatedKey;
+  } while (start && lines.length < 5000);
+  return lines;
+}
+
+/** The host or an admin. Analytics and transcripts are not public. */
+async function viewableByOwner(event: APIGatewayProxyEventV2): Promise<StoredBroadcast> {
+  const broadcast = await findBroadcast(pathId(event));
+  const { userId } = userOf(event);
+  if (broadcast.hostId !== userId && !groupsOf(event).includes(ADMIN_GROUP)) throw new HttpError(403, 'Only the broadcaster can view this broadcast\'s analytics.');
+  return broadcast;
+}
+
+/** Resolution, frame rate, bitrate and audio from the current IVS stream session. */
+async function sessionDetails(channelArn: string, streamId?: string) {
+  try {
+    const { streamSession } = await ivs.send(new GetStreamSessionCommand({ channelArn, streamId }));
+    const video = streamSession?.ingestConfigurations?.videoConfigurations?.[0] ?? streamSession?.ingestConfiguration?.video;
+    const audio = streamSession?.ingestConfigurations?.audioConfigurations?.[0] ?? streamSession?.ingestConfiguration?.audio;
+    return {
+      resolution: video?.videoWidth && video.videoHeight ? `${video.videoWidth}x${video.videoHeight}` : null,
+      frameRate: video?.targetFramerate ?? null,
+      bitrateKbps: video?.targetBitrate ? Math.round(video.targetBitrate / 1000) : null,
+      audioAvailable: audio ? (audio.channels ?? 0) > 0 : null,
+    };
+  } catch (error) {
+    console.warn('Stream session details unavailable', errorName(error));
+    return { resolution: null, frameRate: null, bitrateKbps: null, audioAvailable: null };
+  }
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
@@ -214,35 +446,66 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const route = event.rawPath.replace(/\/$/, '') || '/';
     const body = bodyOf(event);
 
-    if (method === 'GET' && route === '/broadcasts') return response(200, await listBroadcasts(userOf(event).userId));
-    if (method === 'POST' && route === '/broadcasts') return response(201, await createBroadcast(body, userOf(event)));
+    if (method === 'GET' && route === '/broadcasts') return response(200, (await listBroadcasts(userOf(event).userId)).map((item) => ownerView(item as StoredBroadcast)));
+    if (method === 'POST' && route === '/broadcasts') return response(201, ownerView(await createBroadcast(body, await profileOf(event))));
+    if (method === 'GET' && route === '/admin/broadcasts') {
+      requireAdmin(event);
+      return response(200, await listAllBroadcasts());
+    }
+    if (method === 'POST' && event.pathParameters?.broadcastId && route === `/admin/broadcasts/${event.pathParameters.broadcastId}/end`) {
+      requireAdmin(event);
+      return response(200, await forceEndBroadcast(pathId(event)));
+    }
     if (method === 'POST' && route === '/media/upload-url') {
       const user = userOf(event);
       const contentType = String(body.contentType ?? '').toLowerCase();
       const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/webm', 'video/quicktime']);
       if (!allowedTypes.has(contentType)) throw new HttpError(400, 'Use a JPEG, PNG, WebP, GIF, MP4, WebM, or QuickTime file.');
+      const size = Number(body.size);
+      const maxBytes = contentType.startsWith('image/') ? MAX_IMAGE_BYTES : MAX_VIDEO_BYTES;
+      if (!Number.isInteger(size) || size <= 0) throw new HttpError(400, 'The file size is required.');
+      if (size > maxBytes) throw new HttpError(413, `Files of this type can be at most ${maxBytes / 1024 / 1024} MB.`);
       const extension = contentType.split('/')[1].replace('jpeg', 'jpg').replace('quicktime', 'mov');
       const bucket = process.env.MEDIA_BUCKET;
       if (!bucket) throw new Error('Media storage is not configured.');
       const key = `media/${user.userId}/${randomUUID()}.${extension}`;
-      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType }), { expiresIn: 300 });
+      // Content-Length and Content-Type are signed, so S3 rejects any other size or type.
+      const uploadUrl = await getSignedUrl(s3, new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: contentType, ContentLength: size }), { expiresIn: 300, signableHeaders: new Set(['content-type', 'content-length']) });
       return response(200, { uploadUrl, mediaUrl: `${process.env.MEDIA_CDN_URL}/${key}`, expiresIn: 300 });
     }
+    if (method === 'DELETE' && event.pathParameters?.broadcastId && route === `/broadcasts/${event.pathParameters.broadcastId}`) {
+      await deleteBroadcast(pathId(event), userOf(event).userId);
+      return response(200, { broadcastId: pathId(event), deleted: true });
+    }
     if (method === 'GET' && event.pathParameters?.broadcastId && route === `/broadcasts/${event.pathParameters.broadcastId}`) {
-      const broadcast = await findBroadcast(pathId(event));
-      const { streamKeyArn: _secret, ...publicBroadcast } = broadcast;
-      return response(200, publicBroadcast);
+      return response(200, publicView(await findBroadcast(pathId(event))));
     }
     if (method === 'POST' && route === '/ivs/stream-key') {
       const broadcast = await ownedBroadcast(String(body.broadcastId ?? ''), userOf(event).userId);
-      if (!broadcast.streamKeyArn) throw new HttpError(409, 'No IVS stream key is configured for this broadcast.');
+      if (!broadcast.streamKeyArn || !broadcast.ingestEndpoint) throw new HttpError(409, 'No IVS stream key is configured for this broadcast.');
       const result = await ivs.send(new GetStreamKeyCommand({ arn: broadcast.streamKeyArn }));
       if (!result.streamKey?.value) throw new Error('IVS returned no stream key.');
-      return response(200, { streamKey: result.streamKey.value });
+      return response(200, { streamKey: result.streamKey.value, ingestEndpoint: broadcast.ingestEndpoint });
     }
     if (method === 'POST' && route === '/ivs/channels') {
-      const broadcast = await createBroadcast({ title: body.name, description: '' }, userOf(event));
+      const broadcast = await createBroadcast({ title: body.name, description: '' }, await profileOf(event));
       return response(201, { channelArn: broadcast.channelArn, playbackUrl: broadcast.playbackUrl, ingestEndpoint: broadcast.ingestEndpoint, latencyMode: 'LOW', isMock: false });
+    }
+    if (method === 'GET' && event.pathParameters?.broadcastId && route === `/broadcasts/${event.pathParameters.broadcastId}/chat`) {
+      const broadcastId = pathId(event);
+      await findBroadcast(broadcastId);
+      return response(200, await recentChat(broadcastId));
+    }
+    if (method === 'POST' && event.pathParameters?.broadcastId && route === `/broadcasts/${event.pathParameters.broadcastId}/chat/delete`) {
+      const broadcastId = pathId(event);
+      const broadcast = await findBroadcast(broadcastId);
+      const { userId } = userOf(event);
+      if (broadcast.hostId !== userId && !groupsOf(event).includes(ADMIN_GROUP)) throw new HttpError(403, 'Only the broadcaster can remove chat messages.');
+      const messageId = String(body.messageId ?? '');
+      if (!messageId || messageId.length > 100) throw new HttpError(400, 'A chat message ID is required.');
+      await doc.send(new DeleteCommand({ TableName: table.chat, Key: { broadcastId, messageId } }));
+      await publish({ type: 'CHAT_DELETED', payload: { broadcastId, messageId }, broadcastId });
+      return response(200, { broadcastId, messageId, deleted: true });
     }
     if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/polls')) {
       const broadcastId = pathId(event);
@@ -322,28 +585,38 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return response(200, { broadcastId, status });
     }
     if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/metrics')) {
-      return response(200, await metrics(await findBroadcast(pathId(event))));
+      return response(200, await metrics(await viewableByOwner(event)));
+    }
+    if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/transcript')) {
+      const broadcast = await viewableByOwner(event);
+      return response(200, await transcript(broadcast.broadcastId));
     }
     if (method === 'GET' && event.pathParameters?.broadcastId && route.endsWith('/health')) {
-      const broadcast = await findBroadcast(pathId(event));
-      let liveStream: { stream?: { state?: string; viewerCount?: number } } | undefined;
-      try { liveStream = await ivs.send(new GetStreamCommand({ channelArn: broadcast.channelArn })); }
-      catch (error) {
-        const name = error && typeof error === 'object' && 'name' in error ? String(error.name) : '';
-        if (name !== 'ChannelNotBroadcasting') throw error;
+      const broadcast = await findBroadcast(pathId(event)) as StoredBroadcast & { interruptions?: number; reconnections?: number };
+      let liveStream: { stream?: { state?: string; viewerCount?: number; streamId?: string; health?: string } } | undefined;
+      if (broadcast.channelArn) {
+        try { liveStream = await ivs.send(new GetStreamCommand({ channelArn: broadcast.channelArn })); }
+        catch (error) {
+          if (errorName(error) !== 'ChannelNotBroadcasting') throw error;
+        }
       }
+      const isStreaming = liveStream?.stream?.state === 'LIVE';
+      const session = isStreaming && broadcast.channelArn ? await sessionDetails(broadcast.channelArn, liveStream?.stream?.streamId) : { resolution: null, frameRate: null, bitrateKbps: null, audioAvailable: null };
+      const ingestHealth = liveStream?.stream?.health;
       const health: StreamHealth = {
-        connectionState: liveStream?.stream?.state === 'LIVE' ? 'CONNECTED' : 'DISCONNECTED',
+        connectionState: isStreaming ? (ingestHealth === 'STARVING' ? 'RECONNECTING' : 'CONNECTED') : 'DISCONNECTED',
         viewerCount: typeof liveStream?.stream?.viewerCount === 'number' && liveStream.stream.viewerCount >= 0 ? liveStream.stream.viewerCount : null,
         broadcastState: broadcast.status,
-        resolution: null,
-        frameRate: null,
-        audioAvailable: null,
+        resolution: session.resolution,
+        frameRate: session.frameRate,
+        audioAvailable: session.audioAvailable,
         playbackErrors: null,
-        reconnectionEvents: null,
-        interruptions: null,
+        reconnectionEvents: broadcast.reconnections ?? 0,
+        interruptions: broadcast.interruptions ?? 0,
         lastUpdated: new Date().toISOString(),
         provider: 'aws-ivs',
+        bitrateKbps: session.bitrateKbps,
+        ingestHealth: ingestHealth === 'HEALTHY' || ingestHealth === 'STARVING' || ingestHealth === 'UNKNOWN' ? ingestHealth : null,
       };
       return response(200, health);
     }

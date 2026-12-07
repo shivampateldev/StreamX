@@ -7,13 +7,14 @@ import {
   BarChart3,
   Video,
   Image as ImageIcon,
+  Trash2,
 } from 'lucide-react';
 import type { Broadcast, BroadcastStatus } from '@streamx/shared';
 import { validateCreateBroadcast } from '@streamx/validation';
 import { AppLayout } from '@/layouts/AppLayout';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
-import { createBroadcastData, listBroadcastsData, isAwsMode } from '@/services/productData';
+import { createBroadcastData, deleteBroadcastData, listBroadcastsData, isAwsMode } from '@/services/productData';
 import { uploadMediaRemote } from '@/services/apiClient';
 
 const STATUS_STYLES: Record<BroadcastStatus, string> = {
@@ -84,10 +85,29 @@ export function DashboardPage() {
     }
   };
 
-  const copyViewerLink = (id: string) => {
+  const copyViewerLink = async (id: string) => {
     const url = `${window.location.origin}/watch/${id}`;
-    navigator.clipboard.writeText(url);
-    pushToast('Viewer link copied to clipboard', 'success');
+    try {
+      await navigator.clipboard.writeText(url);
+      pushToast('Viewer link copied to clipboard', 'success');
+    } catch {
+      pushToast(`Could not copy automatically. Viewer link: ${url}`, 'error');
+    }
+  };
+
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const handleDelete = async (bc: Broadcast) => {
+    if (!window.confirm(`Delete "${bc.title}"? Its IVS channel, polls and votes are removed permanently.`)) return;
+    setDeletingId(bc.broadcastId);
+    try {
+      await deleteBroadcastData(bc.broadcastId, token);
+      setBroadcasts((current) => current.filter((item) => item.broadcastId !== bc.broadcastId));
+      pushToast('Broadcast deleted', 'success');
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : 'The broadcast could not be deleted.', 'error');
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
@@ -243,6 +263,18 @@ export function DashboardPage() {
                   >
                     <BarChart3 className="h-3.5 w-3.5" />
                   </Link>
+
+                  {bc.status !== 'LIVE' && bc.status !== 'INTERRUPTED' && (
+                    <button
+                      onClick={() => handleDelete(bc)}
+                      disabled={deletingId === bc.broadcastId}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 hover:border-rose-500/60 hover:bg-rose-950/40 px-2.5 py-1.5 text-xs text-slate-300 disabled:opacity-50"
+                      title="Delete broadcast"
+                      aria-label={`Delete ${bc.title}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

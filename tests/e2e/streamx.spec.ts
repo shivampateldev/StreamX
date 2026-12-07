@@ -161,3 +161,61 @@ test('production with missing Cognito configuration never enables development au
   await expect(page.getByText(/Cognito is not configured/)).toBeVisible();
   await expect(page.getByLabel('Email')).toHaveCount(0);
 });
+
+test('broadcaster can delete a broadcast from the dashboard', async ({ page }) => {
+  await createDevelopmentAccount(page);
+  await page.goto('/dashboard');
+  await page.getByRole('button', { name: 'Create Broadcast' }).first().click();
+  await page.getByPlaceholder('Product Launch Keynote').fill('Broadcast to delete');
+  await page.getByRole('button', { name: 'Create Broadcast' }).last().click();
+  await expect(page.getByRole('heading', { name: 'Broadcast to delete' })).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Delete Broadcast to delete' }).click();
+  await expect(page.getByText('Broadcast deleted')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Broadcast to delete' })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Broadcast to delete' })).toHaveCount(0);
+});
+
+test('viewer room follows the host going live and ending', async ({ page, context }) => {
+  await createDevelopmentAccount(page);
+  await page.goto('/studio/demo-live-01');
+  const viewer = await context.newPage();
+  await viewer.goto('/watch/demo-live-01');
+  await expect(viewer.getByText('Broadcast is currently offline')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Go Live' }).click();
+  await expect(viewer.getByText('LIVE', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'End Broadcast' }).click();
+  await page.getByRole('button', { name: /^End/ }).last().click();
+  await expect(viewer.getByText('This broadcast has ended')).toBeVisible();
+});
+
+test('the admin page is closed to accounts outside the admins group', async ({ page }) => {
+  await createDevelopmentAccount(page);
+  await page.goto('/admin');
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await expect(page.getByRole('heading', { name: 'System Administration' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'Admin' })).toHaveCount(0);
+});
+
+test('live chat reaches the viewer room and the host can remove messages', async ({ page, context }) => {
+  await createDevelopmentAccount(page);
+  await page.goto('/studio/demo-live-01');
+  const viewer = await context.newPage();
+  await viewer.goto('/watch/demo-live-01');
+  const viewerChat = viewer.getByRole('region', { name: 'Live chat' });
+  await expect(viewerChat).toBeVisible();
+
+  const hostChat = page.getByRole('region', { name: 'Live chat' });
+  await hostChat.getByLabel('Chat message').fill('Welcome to the show!');
+  await hostChat.getByRole('button', { name: 'Send message' }).click();
+  await expect(hostChat.getByText('Welcome to the show!')).toBeVisible();
+  await expect(viewerChat.getByText('Welcome to the show!')).toBeVisible();
+  await expect(viewerChat.getByText('HOST', { exact: true })).toBeVisible();
+
+  await hostChat.getByRole('button', { name: 'Remove message from StreamX Test Host' }).click();
+  await expect(hostChat.getByText('Welcome to the show!')).toHaveCount(0);
+  await expect(viewerChat.getByText('Welcome to the show!')).toHaveCount(0);
+});

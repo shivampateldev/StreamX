@@ -4,7 +4,7 @@ import { Radio } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthContext';
 import { useToast } from '@/components/ui/Toast';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
-import { authMode, beginCognitoSignIn } from '@/services/authTokens';
+import { authMode, beginCognitoSignIn, takeReturnPath } from '@/services/authTokens';
 
 export function LoginPage() {
   const [email, setEmail] = useState('');
@@ -22,7 +22,7 @@ export function LoginPage() {
     try {
       await login(email, password);
       pushToast('Signed in to StreamX Studio', 'success');
-      navigate('/dashboard');
+      navigate(takeReturnPath());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Sign-in failed.');
     } finally {

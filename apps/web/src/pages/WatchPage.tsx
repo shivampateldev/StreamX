@@ -15,6 +15,13 @@ import { useToast } from '@/components/ui/Toast';
 import { WS_URL } from '@/services/providers';
 import { RealtimeClient } from '@/services/realtime';
 import { getBroadcastData, getHealthData, isAwsMode, listPollsData, savePollData, voteData } from '@/services/productData';
+import { rememberReturnPath } from '@/services/authTokens';
+import { ChatPanel } from '@/features/chat/ChatPanel';
+
+/** How often a viewer whose realtime connection is down re-checks status and polls. */
+const FALLBACK_REFRESH_MS = 30_000;
+/** Delay before the player tries again after a playback error while the broadcast is live. */
+const PLAYER_RETRY_MS = 5_000;
 import type { MediaPlayer } from 'amazon-ivs-player';
 
 function anonymousViewerId() {
@@ -42,14 +49,23 @@ export function WatchPage() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<MediaPlayer | null>(null);
   const rtRef = useRef<RealtimeClient | null>(null);
+  const [realtime, setRealtime] = useState<RealtimeClient | null>(null);
 
 
   useEffect(() => {
     let active = true;
-    getBroadcastData(broadcastId, token).then((item) => { if (active) setBroadcast(item); }).catch((error: unknown) => { if (active) pushToast(error instanceof Error ? error.message : 'Broadcast details could not be loaded.', 'error'); });
-    listPollsData(broadcastId).then((items) => { if (active) setPolls(items); }).catch(() => {});
+    // Loads the broadcast and its polls. Only the first load reports errors, so the
+    // background refreshes below never flood the viewer with toasts.
+    const load = (reportErrors: boolean) => {
+      getBroadcastData(broadcastId, token).then((item) => { if (active) setBroadcast(item); }).catch((error: unknown) => { if (active && reportErrors) pushToast(error instanceof Error ? error.message : 'Broadcast details could not be loaded.', 'error'); });
+      listPollsData(broadcastId).then((items) => { if (active) setPolls(items); }).catch(() => {});
+    };
+    load(true);
     const rt = new RealtimeClient(broadcastId, WS_URL, token);
     rt.connect();
+    // Catch up on anything missed while disconnected, and poll only while the socket is down.
+    const offConnection = rt.onConnectionChange((open) => { if (open) load(false); });
+    const fallback = isAwsMode ? window.setInterval(() => { if (!rt.isOpen()) load(false); }, FALLBACK_REFRESH_MS) : undefined;
     const unsub = rt.subscribe((msg) => {
       if (msg.type === 'POLL_CREATED' || msg.type === 'POLL_UPDATED' || msg.type === 'POLL_CLOSED') {
         savePollData(msg.payload);
@@ -71,12 +87,18 @@ export function WatchPage() {
       }
     });
     rtRef.current = rt;
+    setRealtime(rt);
     return () => {
+      setRealtime(null);
       unsub();
+      offConnection();
+      window.clearInterval(fallback);
       rt.disconnect();
       active = false;
     };
-  }, [broadcastId, token]);
+  }, [broadcastId, token, pushToast]);
+
+  const isLive = broadcast?.status === 'LIVE';
 
   useEffect(() => {
     if (!isAwsMode || broadcast?.status !== 'LIVE') return;
@@ -87,11 +109,14 @@ export function WatchPage() {
     return () => { active = false; window.clearInterval(timer); };
   }, [broadcastId, broadcast?.status]);
 
+  // The player starts only while the broadcast is live, so it begins by itself when the
+  // host goes live and stops cleanly when the broadcast ends or is interrupted.
   useEffect(() => {
     const url = broadcast?.playbackUrl;
     const video = videoRef.current;
-    if (!url || url.startsWith('mock:') || !video) return;
+    if (!url || url.startsWith('mock:') || !video || !isLive) return;
     let active = true;
+    let retryTimer: number | undefined;
     import('amazon-ivs-player').then((sdk) => {
       if (!active) return;
       if (!sdk.isPlayerSupported) { setPlaybackError('This browser does not support the Amazon IVS player.'); return; }
@@ -101,14 +126,22 @@ export function WatchPage() {
       });
       playerRef.current = player;
       player.attachHTMLVideoElement(video);
-      player.addEventListener(sdk.PlayerEventType.ERROR, () => setPlaybackError('Playback could not start. Try again or check the broadcast connection.'));
+      player.setAutoplay(true);
+      player.addEventListener(sdk.PlayerEventType.ERROR, () => {
+        if (!active) return;
+        setPlaybackError('Playback was interrupted. Reconnecting…');
+        window.clearTimeout(retryTimer);
+        retryTimer = window.setTimeout(() => { if (active) { setPlaybackError(null); setPlayerRetry((attempt) => attempt + 1); } }, PLAYER_RETRY_MS);
+      });
       player.load(url);
     }).catch(() => setPlaybackError('The Amazon IVS player could not be loaded.'));
-    return () => { active = false; playerRef.current?.delete(); playerRef.current = null; };
-  }, [broadcast?.playbackUrl, playerRetry]);
+    return () => { active = false; window.clearTimeout(retryTimer); playerRef.current?.delete(); playerRef.current = null; };
+  }, [broadcast?.playbackUrl, isLive, playerRetry]);
+
+  const goToSignIn = () => { rememberReturnPath(window.location.pathname); navigate('/login'); };
 
   const handleVote = async (pollId: string, optionId: string) => {
-    if (isAwsMode && !token) { navigate('/login'); return; }
+    if (isAwsMode && !token) { goToSignIn(); return; }
     try {
     const { poll, duplicate } = await voteData(pollId, user?.userId ?? anonymousViewerId(), optionId, token);
     if (duplicate) {
@@ -130,8 +163,6 @@ export function WatchPage() {
       playerContainerRef.current.requestFullscreen().catch(() => {});
     }
   };
-
-  const isLive = broadcast?.status === 'LIVE';
 
   return (
     <AppLayout>
@@ -163,7 +194,9 @@ export function WatchPage() {
                 <p className="text-sm font-medium text-slate-200">
                   {isLive
                     ? (broadcast?.playbackUrl?.startsWith('mock:') ? 'Playback is not connected in this local preview' : 'Waiting for playback')
-                    : 'Broadcast is currently offline'}
+                    : broadcast?.status === 'INTERRUPTED'
+                      ? 'The broadcast was interrupted. Waiting for the host to reconnect…'
+                      : broadcast?.status === 'ENDED' ? 'This broadcast has ended' : 'Broadcast is currently offline'}
                 </p>
                 <p className="text-xs text-slate-500 mt-1 font-mono">
                   {broadcast?.playbackUrl ?? 'No playback URL'}
@@ -171,7 +204,7 @@ export function WatchPage() {
               </div>
             )}
 
-            {broadcast?.playbackUrl && !broadcast.playbackUrl.startsWith('mock:') && !playbackError && <video ref={videoRef} controls playsInline className="absolute inset-0 w-full h-full object-contain bg-black" aria-label={`${broadcast.title} live video`} />}
+            {isLive && broadcast?.playbackUrl && !broadcast.playbackUrl.startsWith('mock:') && !playbackError && <video ref={videoRef} controls playsInline className="absolute inset-0 w-full h-full object-contain bg-black" aria-label={`${broadcast.title} live video`} />}
 
             {/* Top-left LIVE badge */}
             <div className="absolute top-3 left-3 flex items-center gap-2">
@@ -235,7 +268,8 @@ export function WatchPage() {
         </div>
 
         {/* Interactive Polls Sidebar */}
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-4 flex flex-col gap-6">
+          <ChatPanel broadcastId={broadcastId} client={realtime} token={token} userName={user ? user.name : undefined} isHost={Boolean(user && broadcast?.hostId === user.userId)} canModerate={Boolean(user && (user.role === 'admin' || broadcast?.hostId === user.userId))} onSignIn={goToSignIn} />
           <div className="rounded-xl border border-slate-800 bg-[#0e131d] p-5">
             <h2 className="text-sm font-semibold text-white mb-4">Live Audience Polls</h2>
 

@@ -10,6 +10,17 @@ export interface CreateBroadcastInput {
   thumbnailUrl?: string;
 }
 
+/**
+ * Thumbnails are HTTPS image URLs (uploads in AWS mode) or, in the local preview, image data
+ * URLs. Anything else (javascript:, http:, other data types) is refused.
+ */
+export function isAllowedThumbnail(url: string): boolean {
+  if (url.startsWith('data:image/')) return /^data:image\/(png|jpeg|webp|gif);base64,/.test(url);
+  if (url.length > 2048) return false;
+  try { return new URL(url).protocol === 'https:'; }
+  catch { return false; }
+}
+
 export function validateCreateBroadcast(
   input: unknown
 ): ValidationResult<CreateBroadcastInput> {
@@ -22,13 +33,16 @@ export function validateCreateBroadcast(
   const description =
     typeof obj.description === 'string' ? obj.description.trim() : '';
   const thumbnailUrl =
-    typeof obj.thumbnailUrl === 'string' ? obj.thumbnailUrl.trim() : undefined;
+    typeof obj.thumbnailUrl === 'string' && obj.thumbnailUrl.trim() ? obj.thumbnailUrl.trim() : undefined;
 
   if (title.length < 3 || title.length > 120) {
     errors.push('Title must be between 3 and 120 characters.');
   }
   if (description.length > 1000) {
     errors.push('Description must be 1000 characters or fewer.');
+  }
+  if (thumbnailUrl !== undefined && !isAllowedThumbnail(thumbnailUrl)) {
+    errors.push('The thumbnail must be an uploaded image.');
   }
 
   return {

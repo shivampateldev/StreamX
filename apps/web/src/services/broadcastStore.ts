@@ -1,5 +1,6 @@
 import type { Broadcast, BroadcastStatus, Poll } from '@streamx/shared';
 import { ivsProvider } from './providers';
+import { clearChat } from './chatStore';
 
 const BROADCASTS_KEY = 'streamx_broadcasts';
 const POLLS_KEY = 'streamx_polls';
@@ -63,6 +64,15 @@ export async function createBroadcast(params: {
   const all = listBroadcasts();
   localStorage.setItem(BROADCASTS_KEY, JSON.stringify([broadcast, ...all]));
   return broadcast;
+}
+
+export function deleteBroadcast(broadcastId: string): void {
+  localStorage.setItem(BROADCASTS_KEY, JSON.stringify(listBroadcasts().filter((b) => b.broadcastId !== broadcastId)));
+  try {
+    const polls = JSON.parse(localStorage.getItem(POLLS_KEY) ?? '[]') as Poll[];
+    localStorage.setItem(POLLS_KEY, JSON.stringify(polls.filter((p) => p.broadcastId !== broadcastId)));
+  } catch { /* leave unreadable poll data alone */ }
+  clearChat(broadcastId);
 }
 
 export function updateBroadcastStatus(

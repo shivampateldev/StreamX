@@ -18,7 +18,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "cdk:synth": "npm run synth --workspace=infrastructure/cdk"
+    "cdk:synth": "npm run synth --workspace=infrastructure/cdk",
+    "smoke": "node scripts/smoke-test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.50.0",

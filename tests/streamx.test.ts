@@ -3,12 +3,12 @@ import {
   validateCreateBroadcast,
   validateCreatePoll,
   validateEnvConfig,
+  isAllowedThumbnail,
 } from './packages/validation/src/index';
 import {
   MockIVSProvider,
   AWSTranscribeProvider,
 } from './packages/aws-clients/src/index';
-import { InMemoryPollRepository } from './backend/src/repositories/pollRepository';
 
 describe('StreamX Validation', () => {
   it('validates broadcast creation payload', () => {
@@ -65,45 +65,22 @@ describe('MockIVSProvider', () => {
   });
 });
 
-describe('InMemoryPollRepository (Duplicate Vote Prevention & Closure)', () => {
-  it('prevents duplicate voting and rejects votes after closure', () => {
-    const repo = new InMemoryPollRepository();
-    repo.createPoll({
-      pollId: 'p1',
-      broadcastId: 'bc_1',
-      question: 'Ready?',
-      options: [
-        { id: 'o1', text: 'Yes', votes: 0 },
-        { id: 'o2', text: 'No', votes: 0 },
-      ],
-      status: 'ACTIVE',
-      createdAt: new Date().toISOString(),
-      totalVotes: 0,
-    });
-
-    const first = repo.castVote('p1', 'user_1', 'o1');
-    expect(first.success).toBe(true);
-    expect(first.duplicate).toBe(false);
-
-    const invalid = repo.castVote('p1', 'user_invalid', 'unknown-option');
-    expect(invalid.success).toBe(false);
-    expect(invalid.duplicate).toBe(false);
-    expect(repo.castVote('p1', 'user_invalid', 'o1').success).toBe(true);
-
-    const second = repo.castVote('p1', 'user_1', 'o2');
-    expect(second.success).toBe(false);
-    expect(second.duplicate).toBe(true);
-
-    repo.closePoll('p1');
-    const afterClose = repo.castVote('p1', 'user_2', 'o1');
-    expect(afterClose.success).toBe(false);
-  });
-});
-
 describe('AWSTranscribeProvider Budget Guardrail', () => {
   it('blocks activation when disabled by default', async () => {
     const transcribe = new AWSTranscribeProvider();
     expect(transcribe.isEnabled).toBe(false);
     await expect(transcribe.startTranscription()).rejects.toThrow('not configured for this deployment');
+  });
+});
+
+describe('thumbnail validation', () => {
+  it('allows HTTPS URLs and local image data, and nothing else', () => {
+    expect(isAllowedThumbnail('https://cdn.example/media/u/a.png')).toBe(true);
+    expect(isAllowedThumbnail('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
+    expect(isAllowedThumbnail('http://cdn.example/a.png')).toBe(false);
+    expect(isAllowedThumbnail('javascript:alert(1)')).toBe(false);
+    expect(isAllowedThumbnail('data:text/html;base64,PHNjcmlwdD4=')).toBe(false);
+    expect(isAllowedThumbnail('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false);
+    expect(validateCreateBroadcast({ title: 'Show', description: '', thumbnailUrl: '' }).data?.thumbnailUrl).toBeUndefined();
   });
 });

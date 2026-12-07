@@ -1,4 +1,4 @@
-import type { Broadcast, BroadcastStatus, Poll, StreamHealth, StreamMetric } from '@streamx/shared';
+import type { Broadcast, BroadcastStatus, ChatMessage, Poll, StreamHealth, StreamMetric, TranscriptLine } from '@streamx/shared';
 import { freshAccessToken } from './authTokens';
 import { cognitoEnabled, invalidateCognitoSession } from './authTokens';
 import { API_BASE_URL } from './providers';
@@ -45,16 +45,22 @@ export const listBroadcastsRemote = (token?: string | null) => apiRequest<Broadc
 export const getBroadcastRemote = (broadcastId: string, token?: string | null) => apiRequest<Broadcast>(`/broadcasts/${encodeURIComponent(broadcastId)}`, {}, token, 'optional');
 export const createBroadcastRemote = (input: { title: string; description: string; thumbnailUrl?: string }, token?: string | null) => apiRequest<Broadcast>('/broadcasts', { method: 'POST', body: JSON.stringify(input) }, token);
 export async function uploadMediaRemote(file: File, token?: string | null): Promise<string> {
-  const signed = await apiRequest<{ uploadUrl: string; mediaUrl: string }>('/media/upload-url', { method: 'POST', body: JSON.stringify({ contentType: file.type }) }, token);
+  const signed = await apiRequest<{ uploadUrl: string; mediaUrl: string }>('/media/upload-url', { method: 'POST', body: JSON.stringify({ contentType: file.type, size: file.size }) }, token);
   const uploaded = await fetch(signed.uploadUrl, { method: 'PUT', headers: { 'content-type': file.type }, body: file });
   if (!uploaded.ok) throw new Error(`Media upload failed (${uploaded.status}).`);
   return signed.mediaUrl;
 }
+export const deleteBroadcastRemote = (broadcastId: string, token?: string | null) => apiRequest<{ broadcastId: string; deleted: boolean }>(`/broadcasts/${encodeURIComponent(broadcastId)}`, { method: 'DELETE' }, token);
+export const adminListBroadcastsRemote = (token?: string | null) => apiRequest<Broadcast[]>('/admin/broadcasts', {}, token);
+export const adminEndBroadcastRemote = (broadcastId: string, token?: string | null) => apiRequest<{ broadcastId: string; status: BroadcastStatus }>(`/admin/broadcasts/${encodeURIComponent(broadcastId)}/end`, { method: 'POST' }, token);
 export const setBroadcastStatusRemote = (broadcastId: string, status: BroadcastStatus, token?: string | null) => apiRequest<{ broadcastId: string; status: BroadcastStatus }>(`/broadcasts/${encodeURIComponent(broadcastId)}/${status === 'LIVE' ? 'start' : 'stop'}`, { method: 'POST' }, token);
-export const getStreamKeyRemote = (broadcastId: string, token?: string | null) => apiRequest<{ streamKey: string }>('/ivs/stream-key', { method: 'POST', body: JSON.stringify({ broadcastId }) }, token);
+export const getStreamKeyRemote = (broadcastId: string, token?: string | null) => apiRequest<{ streamKey: string; ingestEndpoint: string }>('/ivs/stream-key', { method: 'POST', body: JSON.stringify({ broadcastId }) }, token);
 export const listPollsRemote = (broadcastId: string) => apiRequest<Poll[]>(`/broadcasts/${encodeURIComponent(broadcastId)}/polls`, {}, null, 'optional');
 export const createPollRemote = (input: { broadcastId: string; question: string; options: string[] }, token?: string | null) => apiRequest<Poll>('/polls', { method: 'POST', body: JSON.stringify(input) }, token);
 export const closePollRemote = (pollId: string, token?: string | null) => apiRequest<Poll>(`/polls/${encodeURIComponent(pollId)}/close`, { method: 'POST' }, token);
 export const voteRemote = (pollId: string, optionId: string, token?: string | null) => apiRequest<Poll>(`/polls/${encodeURIComponent(pollId)}/vote`, { method: 'POST', body: JSON.stringify({ optionId }) }, token);
 export const metricsRemote = (broadcastId: string, token?: string | null) => apiRequest<StreamMetric[]>(`/broadcasts/${encodeURIComponent(broadcastId)}/metrics`, {}, token);
 export const healthRemote = (broadcastId: string) => apiRequest<StreamHealth>(`/broadcasts/${encodeURIComponent(broadcastId)}/health`, {}, null, 'optional');
+export const listChatRemote = (broadcastId: string, token?: string | null) => apiRequest<ChatMessage[]>(`/broadcasts/${encodeURIComponent(broadcastId)}/chat`, {}, token, 'optional');
+export const deleteChatRemote = (broadcastId: string, messageId: string, token?: string | null) => apiRequest<{ deleted: boolean }>(`/broadcasts/${encodeURIComponent(broadcastId)}/chat/delete`, { method: 'POST', body: JSON.stringify({ messageId }) }, token);
+export const transcriptRemote = (broadcastId: string, token?: string | null) => apiRequest<TranscriptLine[]>(`/broadcasts/${encodeURIComponent(broadcastId)}/transcript`, {}, token);

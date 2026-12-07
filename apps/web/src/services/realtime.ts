@@ -1,11 +1,17 @@
 import type { WebSocketMessage } from '@streamx/shared';
-import { cognitoEnabled, freshAccessToken } from './authTokens';
+import { freshAccessToken } from './authTokens';
 
 type MessageListener = (msg: WebSocketMessage) => void;
+type ConnectionListener = (open: boolean) => void;
+
+/** API Gateway closes WebSockets after 10 idle minutes; a ping every 5 keeps them open. */
+export const KEEPALIVE_MS = 5 * 60_000;
 
 /**
  * Dual-mode Realtime Client:
  * - In production/WS mode, connects to API Gateway WebSocket with exponential backoff reconnect.
+ *   Signed-in users send their access token as a subprotocol; signed-out viewers connect
+ *   without one and only receive updates.
  * - In local development mode, also bridges via BroadcastChannel so multiple browser tabs
  *   (Broadcaster Studio + Viewer Studio) sync polls, votes, and captions instantaneously.
  */
@@ -13,8 +19,10 @@ export class RealtimeClient {
   private ws: WebSocket | null = null;
   private channel: BroadcastChannel | null = null;
   private listeners = new Set<MessageListener>();
+  private connectionListeners = new Set<ConnectionListener>();
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private broadcastId: string;
   private wsUrl?: string;
   private token?: string | null;
@@ -38,39 +46,72 @@ export class RealtimeClient {
     }
 
     if (this.wsUrl && this.wsUrl.startsWith('ws')) {
-      this.connectWebSocket(this.wsUrl);
+      void this.connectWebSocket(this.wsUrl);
     }
+  }
+
+  /** True while the server WebSocket is open (always false in local mock mode). */
+  public isOpen(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  /** Called with true when the socket opens (including after a reconnect) and false when it drops. */
+  public onConnectionChange(listener: ConnectionListener): () => void {
+    this.connectionListeners.add(listener);
+    return () => { this.connectionListeners.delete(listener); };
   }
 
   private async connectWebSocket(url: string): Promise<void> {
     try {
+      // No session (or one that can no longer refresh) means a receive-only anonymous connection.
       const currentToken = await freshAccessToken().catch(() => null);
-      if (this.closedByUser || (cognitoEnabled && !currentToken)) return;
-      const token = currentToken ?? this.token;
-      const query = new URLSearchParams({ broadcastId: this.broadcastId, ...(token ? { token } : {}) });
-      this.ws = new WebSocket(`${url}?${query.toString()}`);
-      this.ws.onopen = () => {
+      if (this.closedByUser) return;
+      const token = currentToken ?? this.token ?? null;
+      const query = new URLSearchParams({ broadcastId: this.broadcastId });
+      // The token travels as a subprotocol, never in the URL (see websocketHandler).
+      const ws = new WebSocket(`${url}?${query.toString()}`, token ? ['streamx.v1', `auth.${token}`] : undefined);
+      this.ws = ws;
+      ws.onopen = () => {
         this.reconnectAttempts = 0;
+        this.startKeepalive();
+        this.connectionListeners.forEach((fn) => fn(true));
       };
-      this.ws.onmessage = (event) => {
+      ws.onmessage = (event) => {
         try {
           const parsed = JSON.parse(String(event.data)) as WebSocketMessage;
-          this.emit(parsed);
+          if (parsed.type !== 'PONG') this.emit(parsed);
         } catch {
           // Ignore malformed frames
         }
       };
-      this.ws.onclose = () => {
+      ws.onclose = () => {
+        this.stopKeepalive();
+        if (this.ws === ws) this.ws = null;
+        this.connectionListeners.forEach((fn) => fn(false));
         if (!this.closedByUser) {
           this.scheduleReconnect(url);
         }
       };
-      this.ws.onerror = () => {
-        this.ws?.close();
+      ws.onerror = () => {
+        ws.close();
       };
     } catch {
       this.scheduleReconnect(url);
     }
+  }
+
+  private startKeepalive(): void {
+    this.stopKeepalive();
+    this.keepaliveTimer = setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: 'PING', payload: { timestamp: Date.now() } }));
+      }
+    }, KEEPALIVE_MS);
+  }
+
+  private stopKeepalive(): void {
+    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
+    this.keepaliveTimer = null;
   }
 
   private scheduleReconnect(url: string): void {
@@ -80,7 +121,7 @@ export class RealtimeClient {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.closedByUser) {
-        this.connectWebSocket(url);
+        void this.connectWebSocket(url);
       }
     }, delay);
   }
@@ -112,6 +153,7 @@ export class RealtimeClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.stopKeepalive();
     this.ws?.close();
     this.ws = null;
     this.channel?.close();
